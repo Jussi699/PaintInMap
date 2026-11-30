@@ -1,0 +1,65 @@
+namespace PaintInMap
+{
+#pragma warning disable CS1591
+    /// <summary>Mod settings accessible through the in-game ModSettings menu</summary>
+    public class Settings : JsonModSettings
+    {
+        internal static Settings Instance { get; } = new();
+
+        [Section("Hotkey")]
+
+        [Name("Toggle Drawing Key")]
+        [Description("Main key used to toggle drawing mode while the map is open. Default: P")]
+        public KeyCode toggleDrawingKey = KeyCode.P;
+
+        [Name("Modifier Key")]
+        [Description("Optional second key for a key combination (e.g. LeftControl or LeftShift). Set to None for a single-key bind.")]
+        public KeyCode modifierKey = KeyCode.None;
+
+        [Section("Brush")]
+
+        [Name("Default Brush Size")]
+        [Description("Default pen thickness for freehand drawing (in pixels, min 1).")]
+        [Slider(1f, 15f, 15)]
+        public float defaultBrushSize = 2f;
+
+        [Section("Eraser")]
+
+        [Name("Default Eraser Size")]
+        [Description("Default eraser size (in pixels, min 1).")]
+        [Slider(1f, 50f, 50)]
+        public float defaultEraserSize = 8f;
+
+        [Section("Stamps")]
+
+        [Name("Default Stamp Size")]
+        [Description("Default stamp icon size (in pixels, min 10).")]
+        [Slider(10f, 64f, 55)]
+        public float defaultStampSize = 20f;
+
+#pragma warning restore CS1591
+
+        /// <summary>
+        /// Called when the user confirms and saves changes in the Mod Settings menu.
+        /// </summary>
+        protected override void OnConfirm()
+        {
+            base.OnConfirm();
+        }
+
+        /// <summary>
+        /// Called whenever a setting value is modified in the Mod Settings UI.
+        /// </summary>
+        protected override void OnChange(FieldInfo field, object? oldValue, object? newValue)
+        {
+            base.OnChange(field, oldValue, newValue);
+        }
+
+        /// <summary>Load settings into ModSettings menu</summary>
+        internal static void OnLoad()
+        {
+            Instance.AddToModSettings(BuildInfo.GUIName);
+            Instance.RefreshGUI();
+        }
+    }
+}
