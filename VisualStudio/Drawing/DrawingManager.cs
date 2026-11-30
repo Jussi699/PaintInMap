@@ -82,8 +82,7 @@ namespace PaintInMap.Drawing
         private readonly HashSet<KeyCode> _imguiPressedKeys = new();
         private Vector2 _lastImguiMousePos;
         private bool _hasImguiMousePos;
-        private bool _imguiLeftMouseHeld;
-        private bool _imguiLeftMouseDown;
+        private bool _mouseCapturedByUI;
 
         private Panel_Map? _panelMap;
         private DrawingCanvas? _canvas;
@@ -99,7 +98,6 @@ namespace PaintInMap.Drawing
 
         private Vector2 _lastCanvasPos;
         private bool _wasDrawingStroke;
-        private bool _prevLeftMouseDown;
         private Rect _lastMapGuiRect;
 
         private Texture2D? _penCursorTex;
@@ -117,10 +115,10 @@ namespace PaintInMap.Drawing
             _saveManager = new SaveManager();
         }
 
-        /// <summary>True if the mouse cursor is hovering any Paint in Map UI element</summary>
+        /// <summary>True if the mouse cursor is hovering any Paint in Map UI element or dragging a control</summary>
         public bool IsPointerOverModUI()
         {
-            return _isMapOpen && _toolPanel.IsMouseOverAnyUI();
+            return _isMapOpen && (_toolPanel.IsMouseOverAnyUI() || _mouseCapturedByUI || GUIUtility.hotControl != 0);
         }
 
         /// <summary>Toggle drawing mode when clicked from the on-map UI badge</summary>
@@ -135,8 +133,13 @@ namespace PaintInMap.Drawing
         /// <summary>Get mouse position in IMGUI top-down coordinates matching GUI.DrawTexture</summary>
         public Vector2 GetMouseGuiPosition()
         {
-            if (_hasImguiMousePos)
-                return _lastImguiMousePos;
+            Event? ev = Event.current;
+            if (ev != null && (ev.isMouse || ev.type == EventType.Repaint || ev.type == EventType.Layout))
+            {
+                _lastImguiMousePos = ev.mousePosition;
+                _hasImguiMousePos = true;
+                return ev.mousePosition;
+            }
 
             try
             {
@@ -149,6 +152,9 @@ namespace PaintInMap.Drawing
                 }
             }
             catch { }
+
+            if (_hasImguiMousePos)
+                return _lastImguiMousePos;
 
             Vector3 lp = Input.mousePosition;
             return new Vector2(lp.x, Screen.height - lp.y);
@@ -185,8 +191,7 @@ namespace PaintInMap.Drawing
 
             _isMapOpen = false;
             _wasDrawingStroke = false;
-            _prevLeftMouseDown = false;
-            _imguiLeftMouseHeld = false;
+            _mouseCapturedByUI = false;
             _toolPanel.ClearBadgeRect();
         }
 
@@ -233,21 +238,20 @@ namespace PaintInMap.Drawing
                 {
                     Undo();
                 }
-
-                _lastMapGuiRect = GetMapCanvasGuiRect(_panelMap);
-                HandleDrawingInput(_lastMapGuiRect);
             }
             finally
             {
                 _imguiPressedKeys.Clear();
-                _imguiLeftMouseDown = false;
             }
         }
 
-        /// <summary>Called from Main.OnGUI to capture IMGUI events and render overlay, stamps, UI, and cursor</summary>
+        /// <summary>
+        /// Called from Main.OnGUI. Draws UI widgets FIRST so they consume clicks/slider drags
+        /// via Event.current.Use() and GUIUtility.hotControl before map drawing input runs.
+        /// </summary>
         public void OnGUI()
         {
-            CaptureImguiEvents();
+            CaptureImguiKeyEvents();
 
             if (!_isMapOpen || _panelMap == null)
                 return;
@@ -262,12 +266,17 @@ namespace PaintInMap.Drawing
             if (_showNoCharcoalWarning)
                 DrawNoCharcoalWarning();
 
+            // Render UI first so IMGUI buttons and sliders consume their MouseDown/MouseDrag events
             _toolPanel.DrawStatusBadge(IsDrawingMode, HasCharcoal(), FormatHotkeyText());
 
             if (!IsDrawingMode || _canvas == null)
                 return;
 
             _toolPanel.Draw();
+
+            // Process map canvas mouse input synchronously in OnGUI AFTER all UI widgets have had first priority
+            HandleMapMouseEvent(_lastMapGuiRect);
+
             DrawCursor(_lastMapGuiRect);
         }
 
@@ -316,6 +325,137 @@ namespace PaintInMap.Drawing
                 _placedStamps.AddRange(entry.StampsBefore);
             }
 
+            _hasUnsavedChanges = true;
+        }
+
+        private void HandleMapMouseEvent(Rect mapGuiRect)
+        {
+            Event? ev = Event.current;
+            if (ev == null || _canvas == null) return;
+
+            // Update mouse pos accurately
+            if (ev.isMouse || ev.type == EventType.Repaint)
+            {
+                _lastImguiMousePos = ev.mousePosition;
+                _hasImguiMousePos = true;
+            }
+
+            // Release capture on MouseUp regardless of cursor position
+            if (ev.rawType == EventType.MouseUp && ev.button == 0)
+            {
+                if (_wasDrawingStroke)
+                    FinishActiveStroke();
+                _mouseCapturedByUI = false;
+                return;
+            }
+
+            // Ignore layout, keyboard, or events already consumed by UI buttons/sliders (EventType.Used)
+            if (ev.type == EventType.Used || ev.type == EventType.Layout)
+            {
+                if (ev.rawType == EventType.MouseDown && ev.button == 0)
+                {
+                    _mouseCapturedByUI = true;
+                    if (_wasDrawingStroke)
+                        FinishActiveStroke();
+                }
+                return;
+            }
+
+            // If any IMGUI control (like a slider) owns hotControl or mouse is over mod UI, block map drawing
+            if (GUIUtility.hotControl != 0 || _toolPanel.IsMouseOverAnyUI())
+            {
+                if (ev.type == EventType.MouseDown && ev.button == 0)
+                    _mouseCapturedByUI = true;
+
+                if (_wasDrawingStroke && ev.type == EventType.MouseDrag)
+                    FinishActiveStroke();
+
+                return;
+            }
+
+            if (_mouseCapturedByUI)
+                return;
+
+            // Only process left mouse button events on the map
+            if (ev.button != 0) return;
+            if (ev.type != EventType.MouseDown && ev.type != EventType.MouseDrag)
+                return;
+
+            Vector2 mouseGui = ev.mousePosition;
+            if (!mapGuiRect.Contains(mouseGui))
+                return;
+
+            float normX = Math.Clamp((mouseGui.x - mapGuiRect.x) / mapGuiRect.width, 0f, 1f);
+            float normY = Math.Clamp((mouseGui.y - mapGuiRect.y) / mapGuiRect.height, 0f, 1f);
+
+            int canvasX = Math.Clamp((int)(normX * _canvas.Width), 0, _canvas.Width - 1);
+            int canvasY = Math.Clamp((int)(normY * _canvas.Height), 0, _canvas.Height - 1);
+
+            switch (CurrentTool)
+            {
+                case DrawingTool.Brush:
+                    HandleFreehandEvent(ev.type, canvasX, canvasY, erase: false);
+                    ev.Use();
+                    break;
+
+                case DrawingTool.Eraser:
+                    HandleFreehandEvent(ev.type, canvasX, canvasY, erase: true);
+                    ev.Use();
+                    break;
+
+                case DrawingTool.Stamp:
+                    if (_wasDrawingStroke)
+                        FinishActiveStroke();
+                    if (ev.type == EventType.MouseDown)
+                    {
+                        HandleStampPlace(normX, normY);
+                        ev.Use();
+                    }
+                    break;
+            }
+
+            _lastCanvasPos = new Vector2(canvasX, canvasY);
+        }
+
+        private void HandleFreehandEvent(EventType eventType, int x, int y, bool erase)
+        {
+            if (_canvas == null) return;
+
+            float diameter = Math.Max(1f, erase ? EraserSize : BrushSize);
+
+            if (eventType == EventType.MouseDown || !_wasDrawingStroke)
+            {
+                if (_wasDrawingStroke)
+                    FinishActiveStroke();
+
+                _canvas.BeginUndoCapture();
+                _strokeStampsBefore = erase && _placedStamps.Count > 0 ? CloneStampList(_placedStamps) : null;
+                _canvas.DrawBrushDot(x, y, diameter, CharcoalColor, erase);
+                if (erase)
+                    EraseStampsAlongLine(x, y, x, y, diameter * 0.5f);
+                _wasDrawingStroke = true;
+            }
+            else if (eventType == EventType.MouseDrag)
+            {
+                _canvas.DrawBrushLine((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter, CharcoalColor, erase);
+                if (erase)
+                    EraseStampsAlongLine((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter * 0.5f);
+            }
+
+            _canvas.Apply();
+            _hasUnsavedChanges = true;
+        }
+
+        private void HandleStampPlace(float normX, float normY)
+        {
+            if (SelectedStampIndex < 0 || SelectedStampIndex >= Stamps.Count)
+                return;
+
+            var stampsBefore = CloneStampList(_placedStamps);
+            PushUndoEntry(new UndoEntry(null, stampsBefore));
+
+            float size = Math.Max(10f, StampSize);
+            _placedStamps.Add(new PlacedStamp(Stamps[SelectedStampIndex], normX, normY, size));
             _hasUnsavedChanges = true;
         }
 
@@ -369,7 +509,7 @@ namespace PaintInMap.Drawing
             }
         }
 
-        private void CaptureImguiEvents()
+        private void CaptureImguiKeyEvents()
         {
             Event? ev = Event.current;
             if (ev == null) return;
@@ -388,15 +528,6 @@ namespace PaintInMap.Drawing
             else if (ev.type == EventType.KeyUp && ev.keyCode != KeyCode.None)
             {
                 _imguiHeldKeys.Remove(ev.keyCode);
-            }
-            else if (ev.type == EventType.MouseDown && ev.button == 0)
-            {
-                _imguiLeftMouseDown = true;
-                _imguiLeftMouseHeld = true;
-            }
-            else if (ev.type == EventType.MouseUp && ev.button == 0)
-            {
-                _imguiLeftMouseHeld = false;
             }
         }
 
@@ -479,20 +610,6 @@ namespace PaintInMap.Drawing
             try
             {
                 if (Input.GetKey(key) || Input.GetKeyDown(key))
-                    return true;
-            }
-            catch { }
-
-            return false;
-        }
-
-        private bool IsLeftMouseJustPressedOrHeld()
-        {
-            if (_imguiLeftMouseDown || _imguiLeftMouseHeld) return true;
-
-            try
-            {
-                if (Input.GetMouseButtonDown(0) || Input.GetMouseButton(0))
                     return true;
             }
             catch { }
@@ -621,7 +738,7 @@ namespace PaintInMap.Drawing
             CurrentTool = DrawingTool.Brush;
             SelectedStampIndex = -1;
             _wasDrawingStroke = false;
-            _prevLeftMouseDown = IsLeftMouseJustPressedOrHeld();
+            _mouseCapturedByUI = false;
 
             if (_panelMap != null)
                 SyncSaveAndRegion(_panelMap);
@@ -635,6 +752,7 @@ namespace PaintInMap.Drawing
                 FinishActiveStroke();
 
             IsDrawingMode = false;
+            _mouseCapturedByUI = false;
             SaveCurrentDrawing();
             MelonLogger.Msg("[PaintInMap] Drawing mode OFF.");
         }
@@ -654,85 +772,6 @@ namespace PaintInMap.Drawing
             {
                 MelonLogger.Warning($"[PaintInMap] Could not check charcoal inventory: {ex.Message}");
                 return false;
-            }
-        }
-
-        private void HandleDrawingInput(Rect mapGuiRect)
-        {
-            if (_canvas == null) return;
-
-            bool leftDownNow = IsLeftMouseJustPressedOrHeld();
-            bool leftJustPressed = leftDownNow && !_prevLeftMouseDown;
-            _prevLeftMouseDown = leftDownNow;
-
-            if (_toolPanel.IsMouseOverAnyUI())
-            {
-                if (!leftDownNow && _wasDrawingStroke)
-                    FinishActiveStroke();
-                return;
-            }
-
-            Vector2 mouseGui = GetMouseGuiPosition();
-            if (!mapGuiRect.Contains(mouseGui))
-            {
-                if (!leftDownNow && _wasDrawingStroke)
-                    FinishActiveStroke();
-                return;
-            }
-
-            float normX = Math.Clamp((mouseGui.x - mapGuiRect.x) / mapGuiRect.width, 0f, 1f);
-            float normY = Math.Clamp((mouseGui.y - mapGuiRect.y) / mapGuiRect.height, 0f, 1f);
-
-            int canvasX = Math.Clamp((int)(normX * _canvas.Width), 0, _canvas.Width - 1);
-            int canvasY = Math.Clamp((int)(normY * _canvas.Height), 0, _canvas.Height - 1);
-
-            switch (CurrentTool)
-            {
-                case DrawingTool.Brush:
-                    HandleFreehandInput(canvasX, canvasY, leftDownNow, erase: false);
-                    break;
-                case DrawingTool.Eraser:
-                    HandleFreehandInput(canvasX, canvasY, leftDownNow, erase: true);
-                    break;
-                case DrawingTool.Stamp:
-                    if (_wasDrawingStroke)
-                        FinishActiveStroke();
-                    HandleStampInput(normX, normY, leftJustPressed);
-                    break;
-            }
-
-            _lastCanvasPos = new Vector2(canvasX, canvasY);
-        }
-
-        private void HandleFreehandInput(int x, int y, bool leftDownNow, bool erase)
-        {
-            if (_canvas == null) return;
-
-            if (leftDownNow)
-            {
-                float diameter = Math.Max(1f, erase ? EraserSize : BrushSize);
-                if (!_wasDrawingStroke)
-                {
-                    _canvas.BeginUndoCapture();
-                    _strokeStampsBefore = erase && _placedStamps.Count > 0 ? CloneStampList(_placedStamps) : null;
-                    _canvas.DrawBrushDot(x, y, diameter, CharcoalColor, erase);
-                    if (erase)
-                        EraseStampsAlongLine(x, y, x, y, diameter * 0.5f);
-                    _wasDrawingStroke = true;
-                }
-                else
-                {
-                    _canvas.DrawBrushLine((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter, CharcoalColor, erase);
-                    if (erase)
-                        EraseStampsAlongLine((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter * 0.5f);
-                }
-
-                _canvas.Apply();
-                _hasUnsavedChanges = true;
-            }
-            else if (_wasDrawingStroke)
-            {
-                FinishActiveStroke();
             }
         }
 
@@ -766,19 +805,6 @@ namespace PaintInMap.Drawing
             if (patch != null || _strokeStampsBefore != null)
                 PushUndoEntry(new UndoEntry(patch, _strokeStampsBefore));
             _strokeStampsBefore = null;
-        }
-
-        private void HandleStampInput(float normX, float normY, bool leftJustPressed)
-        {
-            if (leftJustPressed && SelectedStampIndex >= 0 && SelectedStampIndex < Stamps.Count)
-            {
-                var stampsBefore = CloneStampList(_placedStamps);
-                PushUndoEntry(new UndoEntry(null, stampsBefore));
-
-                float size = Math.Max(10f, StampSize);
-                _placedStamps.Add(new PlacedStamp(Stamps[SelectedStampIndex], normX, normY, size));
-                _hasUnsavedChanges = true;
-            }
         }
 
         private void PushUndoEntry(UndoEntry entry)
@@ -846,7 +872,8 @@ namespace PaintInMap.Drawing
 
         private void DrawCursor(Rect mapGuiRect)
         {
-            if (_toolPanel.IsMouseOverAnyUI()) return;
+            if (_toolPanel.IsMouseOverAnyUI() || _mouseCapturedByUI || GUIUtility.hotControl != 0)
+                return;
 
             Vector2 mouseGui = GetMouseGuiPosition();
             EnsureCursorAssets();
