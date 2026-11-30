@@ -37,6 +37,13 @@ namespace PaintInMap
         [Slider(10f, 64f, 55)]
         public float defaultStampSize = 20f;
 
+        [Section("Text")]
+
+        [Name("Default Text Size")]
+        [Description("Default font size for map text labels (in canvas pixels, 2-80).")]
+        [Slider(2f, 80f, 79)]
+        public float defaultTextSize = 16f;
+
 #pragma warning restore CS1591
 
         /// <summary>

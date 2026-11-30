@@ -12,6 +12,21 @@ namespace PaintInMap.Patches
                    (Main.DrawingMgr.IsDrawingMode || Main.DrawingMgr.IsPointerOverModUI());
         }
 
+        private static bool ShouldBlockMapKeyboard()
+        {
+            return Main.DrawingMgr != null && Main.DrawingMgr.IsBlockingGameKeyboardInput();
+        }
+
+        private static bool AllowKeyboardQuery(ref bool result)
+        {
+            if (ShouldBlockMapKeyboard())
+            {
+                result = false;
+                return false;
+            }
+            return true;
+        }
+
         /// <summary>Patch: Panel_Map.Enable(bool)</summary>
         [HarmonyPatch(typeof(Panel_Map), nameof(Panel_Map.Enable), new[] { typeof(bool) })]
         public static class PanelMap_Enable1_Patch
@@ -82,6 +97,148 @@ namespace PaintInMap.Patches
         {
             /// <summary>Prefix</summary>
             public static bool Prefix() => !ShouldBlockMapMouse();
+        }
+
+        /// <summary>Patch: Block map/NGUI/InputManager keyboard actions while typing a map label</summary>
+        [HarmonyPatch]
+        public static class KeyboardBlock_VoidMethods_Patch
+        {
+            private static IEnumerable<MethodBase> TargetMethods()
+            {
+                var candidates = new MethodBase?[]
+                {
+                    AccessTools.Method(typeof(Panel_Map), nameof(Panel_Map.OnCancel)),
+                    AccessTools.Method(typeof(Panel_Map), nameof(Panel_Map.DoGamepadControls)),
+                    AccessTools.Method(typeof(Panel_Map), nameof(Panel_Map.ProcessFilterButtons)),
+                    AccessTools.Method(typeof(Panel_Map), nameof(Panel_Map.HandleMiniTopNavPrevious)),
+                    AccessTools.Method(typeof(UICamera), nameof(UICamera.ProcessOthers)),
+                    AccessTools.Method(typeof(InputManager), nameof(InputManager.ProcessInput), new[] { typeof(MonoBehaviour) }),
+                    AccessTools.Method(typeof(InputManager), nameof(InputManager.MaybeClosePanelDueToHotkey))
+                };
+
+                foreach (var m in candidates)
+                {
+                    if (m != null)
+                        yield return m;
+                }
+            }
+
+            /// <summary>Prefix</summary>
+            public static bool Prefix() => !ShouldBlockMapKeyboard();
+        }
+
+        /// <summary>Patch: Return false for boolean input queries while typing a map label</summary>
+        [HarmonyPatch]
+        public static class KeyboardBlock_BoolMethods_Patch
+        {
+            private static IEnumerable<MethodBase> TargetMethods()
+            {
+                string[] contextBoolMethods =
+                {
+                    nameof(InputManager.GetEscapePressed),
+                    nameof(InputManager.GetOpenMapPressed),
+                    nameof(InputManager.GetPauseMenuTogglePressed),
+                    nameof(InputManager.GetTabLeftPressed),
+                    nameof(InputManager.GetTabRightPressed),
+                    nameof(InputManager.GetMenuToolSelectPressed),
+                    nameof(InputManager.GetOpenInventoryPressed),
+                    nameof(InputManager.GetOpenClothingPressed),
+                    nameof(InputManager.GetOpenFirstAidPressed),
+                    nameof(InputManager.GetOpenJournalPressed),
+                    nameof(InputManager.GetCraftingPressed),
+                    nameof(InputManager.GetQuickSavePressed),
+                    nameof(InputManager.GetQuickLoadPressed),
+                    nameof(InputManager.GetDeletePressed),
+                    nameof(InputManager.GetRenamePressed)
+                };
+
+                string[] noArgInputManagerBools =
+                {
+                    nameof(InputManager.CanInvokePauseMenu),
+                    nameof(InputManager.AnyButtonsOrKeysPressed),
+                    nameof(InputManager.AnyInput),
+                    nameof(InputManager.HasPressedKey),
+                    nameof(InputManager.GetDebugMenuTogglePressed)
+                };
+
+                string[] rewiredBools =
+                {
+                    nameof(InputSystemRewired.AnyButtonsOrKeysPressed),
+                    nameof(InputSystemRewired.GetEscapePressed),
+                    nameof(InputSystemRewired.GetOpenMapPressed),
+                    nameof(InputSystemRewired.GetPauseMenuTogglePressed),
+                    nameof(InputSystemRewired.GetTabLeftPressed),
+                    nameof(InputSystemRewired.GetTabRightPressed),
+                    nameof(InputSystemRewired.GetMenuToolSelectPressed),
+                    nameof(InputSystemRewired.GetOpenInventoryPressed),
+                    nameof(InputSystemRewired.GetOpenClothingPressed),
+                    nameof(InputSystemRewired.GetOpenFirstAidPressed),
+                    nameof(InputSystemRewired.GetOpenJournalPressed),
+                    nameof(InputSystemRewired.GetCraftingPressed),
+                    nameof(InputSystemRewired.GetQuickSavePressed),
+                    nameof(InputSystemRewired.GetQuickLoadPressed),
+                    nameof(InputSystemRewired.GetDebugMenuTogglePressed),
+                    nameof(InputSystemRewired.GetDeletePressed),
+                    nameof(InputSystemRewired.GetRenamePressed)
+                };
+
+                foreach (string name in contextBoolMethods)
+                {
+                    var m = AccessTools.Method(typeof(InputManager), name, new[] { typeof(MonoBehaviour) });
+                    if (m != null) yield return m;
+                }
+
+                foreach (string name in noArgInputManagerBools)
+                {
+                    var m = AccessTools.Method(typeof(InputManager), name, Type.EmptyTypes);
+                    if (m != null) yield return m;
+                }
+
+                var keyDownMethod = AccessTools.Method(typeof(InputManager), nameof(InputManager.GetKeyDown), new[] { typeof(MonoBehaviour), typeof(KeyCode) });
+                if (keyDownMethod != null) yield return keyDownMethod;
+
+                foreach (string name in rewiredBools)
+                {
+                    var m = AccessTools.Method(typeof(InputSystemRewired), name, Type.EmptyTypes);
+                    if (m != null) yield return m;
+                }
+            }
+
+            /// <summary>Prefix</summary>
+            public static bool Prefix(ref bool __result) => AllowKeyboardQuery(ref __result);
+        }
+
+        /// <summary>Patch: Return zero navigation vectors while typing a map label</summary>
+        [HarmonyPatch]
+        public static class KeyboardBlock_Vector2Methods_Patch
+        {
+            private static IEnumerable<MethodBase> TargetMethods()
+            {
+                var candidates = new MethodBase?[]
+                {
+                    AccessTools.Method(typeof(InputManager), nameof(InputManager.GetMenuNavigationPrimary), new[] { typeof(MonoBehaviour) }),
+                    AccessTools.Method(typeof(InputManager), nameof(InputManager.GetMenuNavigationSecondary), new[] { typeof(MonoBehaviour) }),
+                    AccessTools.Method(typeof(InputSystemRewired), nameof(InputSystemRewired.GetMenuNavigationPrimary), Type.EmptyTypes),
+                    AccessTools.Method(typeof(InputSystemRewired), nameof(InputSystemRewired.GetMenuNavigationSecondary), Type.EmptyTypes)
+                };
+
+                foreach (var m in candidates)
+                {
+                    if (m != null)
+                        yield return m;
+                }
+            }
+
+            /// <summary>Prefix</summary>
+            public static bool Prefix(ref Vector2 __result)
+            {
+                if (ShouldBlockMapKeyboard())
+                {
+                    __result = Vector2.zero;
+                    return false;
+                }
+                return true;
+            }
         }
 
         private static void HandleMapEnable(Panel_Map instance, bool enable)

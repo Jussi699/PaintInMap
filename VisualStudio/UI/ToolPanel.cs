@@ -10,6 +10,8 @@ namespace PaintInMap.UI
 
         private const float PanelWidth = 196f;
         private const float Padding = 10f;
+        private const float ToolBtnHeight = 25f;
+        private const float ToolBtnGap = 4f;
         private const float TileSize = 50f;
         private const float TileGap = 6f;
         private const int GridCols = 3;
@@ -17,12 +19,16 @@ namespace PaintInMap.UI
         private const int StampsPerPage = GridCols * GridRows;
 
         private int _currentPage;
+        private int _textViewStart;
         private Rect _panelRect;
         private Rect _badgeRect;
+        private Rect _textPopupRect;
         private bool _stylesInitialized;
 
         private Texture2D? _penIconTex;
         private Texture2D? _eraserIconTex;
+        private Texture2D? _textIconTex;
+        private Texture2D? _caretTex;
 
         private GUIStyle? _panelStyle;
         private GUIStyle? _headerStyle;
@@ -35,6 +41,11 @@ namespace PaintInMap.UI
         private GUIStyle? _dangerBtnStyle;
         private GUIStyle? _tooltipStyle;
         private GUIStyle? _badgeLabelStyle;
+        private GUIStyle? _textFieldStyle;
+        private GUIStyle? _textPlaceholderStyle;
+        private GUIStyle? _textBoxBorderStyle;
+        private GUIStyle? _textBoxBgStyle;
+        private GUIStyle? _popupHeaderStyle;
 
         private Texture2D? _bgPanel;
         private Texture2D? _bgBtn;
@@ -57,12 +68,19 @@ namespace PaintInMap.UI
             return padded.Contains(mouseGuiPos);
         }
 
-        /// <summary>True if the mouse cursor is over any mod UI (tool panel or status badge)</summary>
+        /// <summary>True if the mouse cursor is over any mod UI (tool panel, status badge, or text popup)</summary>
         public bool IsMouseOverAnyUI()
         {
             Vector2 mouseGuiPos = _manager.GetMouseGuiPosition();
             if (_badgeRect.width > 0f && _badgeRect.Contains(mouseGuiPos))
                 return true;
+
+            if (_manager.IsEditingText && _textPopupRect.width > 0f)
+            {
+                Rect paddedPopup = new(_textPopupRect.x - 4f, _textPopupRect.y - 4f, _textPopupRect.width + 8f, _textPopupRect.height + 8f);
+                if (paddedPopup.Contains(mouseGuiPos))
+                    return true;
+            }
 
             return IsMouseOverPanel();
         }
@@ -102,10 +120,19 @@ namespace PaintInMap.UI
             }
         }
 
-        /// <summary>Hide badge rect tracking when map is closed</summary>
+        /// <summary>Hide badge and popup rect tracking when map is closed</summary>
         public void ClearBadgeRect()
         {
             _badgeRect = Rect.zero;
+            _textPopupRect = Rect.zero;
+            _textViewStart = 0;
+        }
+
+        /// <summary>Clear popup rect when text editing closes</summary>
+        public void ClearTextPopupRect()
+        {
+            _textPopupRect = Rect.zero;
+            _textViewStart = 0;
         }
 
         /// <summary>Render the tool panel on the left-middle of the screen using Unity IMGUI</summary>
@@ -131,30 +158,15 @@ namespace PaintInMap.UI
             // 2. Slider ABOVE the Pen/Eraser buttons
             y = DrawActiveToolSlider(x, y, w);
 
-            // 3. Pen (Freehand) & Eraser buttons right above the 3x3 icon square
-            float halfBtnW = (w - 6f) / 2f;
-            float toolBtnH = 30f;
+            // 3. Pen, Eraser & Text buttons stacked vertically above the 3x3 icon square
+            DrawToolButton(new Rect(x, y, w, ToolBtnHeight), " Pen", _penIconTex, DrawingTool.Brush, cancelTextEdit: true);
+            y += ToolBtnHeight + ToolBtnGap;
 
-            bool isBrush = _manager.CurrentTool == DrawingTool.Brush;
-            if (GUI.Button(
-                new Rect(x, y, halfBtnW, toolBtnH),
-                new GUIContent(" Pen", _penIconTex, string.Empty),
-                isBrush ? _toolBtnActiveStyle! : _toolBtnStyle!))
-            {
-                _manager.CurrentTool = DrawingTool.Brush;
-                _manager.SelectedStampIndex = -1;
-            }
+            DrawToolButton(new Rect(x, y, w, ToolBtnHeight), " Eraser", _eraserIconTex, DrawingTool.Eraser, cancelTextEdit: true);
+            y += ToolBtnHeight + ToolBtnGap;
 
-            bool isEraser = _manager.CurrentTool == DrawingTool.Eraser;
-            if (GUI.Button(
-                new Rect(x + halfBtnW + 6f, y, halfBtnW, toolBtnH),
-                new GUIContent(" Eraser", _eraserIconTex, string.Empty),
-                isEraser ? _toolBtnActiveStyle! : _toolBtnStyle!))
-            {
-                _manager.CurrentTool = DrawingTool.Eraser;
-                _manager.SelectedStampIndex = -1;
-            }
-            y += toolBtnH + 8f;
+            DrawToolButton(new Rect(x, y, w, ToolBtnHeight), " Text", _textIconTex, DrawingTool.Text, cancelTextEdit: false);
+            y += ToolBtnHeight + 8f;
 
             // 4. 3x3 square stamp grid
             string? hoveredStampName = DrawStampGrid(x, y, w);
@@ -185,6 +197,7 @@ namespace PaintInMap.UI
             y += navH + 8f;
 
             // 6. Undo + Clear row
+            float halfBtnW = (w - 6f) / 2f;
             float utilBtnH = 24f;
             GUI.enabled = _manager.CanUndo;
             if (GUI.Button(new Rect(x, y, halfBtnW, utilBtnH), "Undo", _smallBtnStyle!))
@@ -200,6 +213,271 @@ namespace PaintInMap.UI
                 Vector2 mouseGui = _manager.GetMouseGuiPosition();
                 Rect tipRect = new(panelX + PanelWidth + 8f, mouseGui.y - 12f, 130f, 24f);
                 GUI.Box(tipRect, hoveredStampName, _tooltipStyle!);
+            }
+        }
+
+        /// <summary>
+        /// Draw the inline popup for creating or editing a text label on the map.
+        /// Uses a pure-C# IMGUI input field to avoid stripped UnityEngine.TextEditor methods in IL2CPP.
+        /// </summary>
+        public void DrawTextInputPopup(Vector2 anchorScreenPos, bool isEditingExisting)
+        {
+            EnsureInitialized();
+
+            if (HandleTextInputKeyEvent())
+                return;
+
+            const float popupW = 286f;
+            const float popupH = 98f;
+            const float pad = 10f;
+
+            float px = Math.Clamp(anchorScreenPos.x - popupW * 0.5f, 12f, Math.Max(12f, Screen.width - popupW - 12f));
+            float py = anchorScreenPos.y + 18f;
+            if (py + popupH > Screen.height - 12f)
+                py = Math.Max(12f, anchorScreenPos.y - popupH - 18f);
+
+            _textPopupRect = new Rect(px, py, popupW, popupH);
+            GUI.Box(_textPopupRect, string.Empty, _panelStyle!);
+
+            float innerX = px + pad;
+            float innerW = popupW - pad * 2f;
+            float y = py + 8f;
+
+            // Header row + small close button
+            GUI.Label(
+                new Rect(innerX, y, innerW - 24f, 18f),
+                isEditingExisting ? "Edit Map Label" : "Add Map Label",
+                _popupHeaderStyle!);
+
+            if (GUI.Button(new Rect(px + popupW - pad - 22f, y, 22f, 18f), "X", _smallBtnStyle!))
+            {
+                _manager.CancelTextEdit();
+                return;
+            }
+            y += 22f;
+
+            // Custom IL2CPP-safe text input box
+            DrawCustomTextInput(new Rect(innerX, y, innerW, 26f));
+            y += 32f;
+
+            // Bottom row: size controls on left, action buttons on right
+            float curX = innerX;
+            if (GUI.Button(new Rect(curX, y, 24f, 24f), "-", _smallBtnStyle!))
+                _manager.AdjustEditingTextSize(-2f);
+            curX += 26f;
+
+            GUI.Label(new Rect(curX, y, 52f, 24f), $"Size: {(int)_manager.EditingFontSize}", _labelStyle!);
+            curX += 54f;
+
+            if (GUI.Button(new Rect(curX, y, 24f, 24f), "+", _smallBtnStyle!))
+                _manager.AdjustEditingTextSize(2f);
+
+            float rightX = px + popupW - pad;
+            if (GUI.Button(new Rect(rightX - 54f, y, 54f, 24f), isEditingExisting ? "Save" : "OK", _toolBtnActiveStyle!))
+            {
+                _manager.CommitTextEdit();
+                return;
+            }
+            rightX -= 58f;
+
+            if (isEditingExisting)
+            {
+                if (GUI.Button(new Rect(rightX - 46f, y, 46f, 24f), "Del", _dangerBtnStyle!))
+                    _manager.DeleteEditingTextLabel();
+            }
+            else
+            {
+                if (GUI.Button(new Rect(rightX - 58f, y, 58f, 24f), "Cancel", _smallBtnStyle!))
+                    _manager.CancelTextEdit();
+            }
+        }
+
+        private bool HandleTextInputKeyEvent()
+        {
+            Event? ev = Event.current;
+            if (ev == null || ev.type != EventType.KeyDown)
+                return false;
+
+            if (ev.keyCode == KeyCode.Return || ev.keyCode == KeyCode.KeypadEnter)
+            {
+                _manager.CommitTextEdit();
+                ev.Use();
+                return true;
+            }
+
+            if (ev.keyCode == KeyCode.Escape)
+            {
+                _manager.CancelTextEdit(blockEscapeBriefly: true);
+                ev.Use();
+                return true;
+            }
+
+            string text = _manager.EditingText ?? string.Empty;
+            int caret = Math.Clamp(_manager.EditingCaretPos, 0, text.Length);
+
+            switch (ev.keyCode)
+            {
+                case KeyCode.Backspace:
+                    if (caret > 0)
+                    {
+                        _manager.EditingText = text.Remove(caret - 1, 1);
+                        _manager.EditingCaretPos = caret - 1;
+                    }
+                    ev.Use();
+                    return false;
+
+                case KeyCode.Delete:
+                    if (caret < text.Length)
+                    {
+                        _manager.EditingText = text.Remove(caret, 1);
+                        _manager.EditingCaretPos = caret;
+                    }
+                    ev.Use();
+                    return false;
+
+                case KeyCode.LeftArrow:
+                    _manager.EditingCaretPos = Math.Max(0, caret - 1);
+                    ev.Use();
+                    return false;
+
+                case KeyCode.RightArrow:
+                    _manager.EditingCaretPos = Math.Min(text.Length, caret + 1);
+                    ev.Use();
+                    return false;
+
+                case KeyCode.Home:
+                    _manager.EditingCaretPos = 0;
+                    ev.Use();
+                    return false;
+
+                case KeyCode.End:
+                    _manager.EditingCaretPos = text.Length;
+                    ev.Use();
+                    return false;
+            }
+
+            if ((ev.control || ev.command) && ev.keyCode == KeyCode.V)
+            {
+                string pasted = string.Empty;
+                try { pasted = GUIUtility.systemCopyBuffer ?? string.Empty; } catch { }
+                pasted = pasted.Replace("\r", string.Empty).Replace("\n", " ").Replace("\t", " ");
+                if (pasted.Length > 0 && text.Length < DrawingManager.MaxTextLabelLength)
+                {
+                    int room = DrawingManager.MaxTextLabelLength - text.Length;
+                    if (pasted.Length > room)
+                        pasted = pasted.Substring(0, room);
+
+                    _manager.EditingText = text.Insert(caret, pasted);
+                    _manager.EditingCaretPos = caret + pasted.Length;
+                }
+                ev.Use();
+                return false;
+            }
+
+            if (!ev.control && !ev.alt)
+            {
+                char ch = ev.character;
+                if (ch != '\0' && !char.IsControl(ch) && ch != '\r' && ch != '\n' && ch != '\t')
+                {
+                    if (text.Length < DrawingManager.MaxTextLabelLength)
+                    {
+                        _manager.EditingText = text.Insert(caret, ch.ToString());
+                        _manager.EditingCaretPos = caret + 1;
+                    }
+                    ev.Use();
+                    return false;
+                }
+            }
+
+            if (ev.keyCode != KeyCode.None)
+                ev.Use();
+
+            return false;
+        }
+
+        private void DrawCustomTextInput(Rect fieldRect)
+        {
+            GUI.Box(fieldRect, string.Empty, _textBoxBorderStyle!);
+            Rect innerBox = new(fieldRect.x + 1f, fieldRect.y + 1f, fieldRect.width - 2f, fieldRect.height - 2f);
+            GUI.Box(innerBox, string.Empty, _textBoxBgStyle!);
+
+            const float leftPad = 6f;
+            float contentX = innerBox.x + leftPad;
+            float contentW = Math.Max(10f, innerBox.width - leftPad * 2f);
+
+            string text = _manager.EditingText ?? string.Empty;
+            int caret = Math.Clamp(_manager.EditingCaretPos, 0, text.Length);
+            _manager.EditingCaretPos = caret;
+
+            if (caret < _textViewStart)
+                _textViewStart = caret;
+
+            _textViewStart = Math.Clamp(_textViewStart, 0, text.Length);
+            while (_textViewStart < caret && MeasureTextWidth(text.Substring(_textViewStart, caret - _textViewStart)) > contentW - 4f)
+                _textViewStart++;
+
+            // Trim displayed tail so text never overflows right edge of input box
+            string visible = text.Substring(_textViewStart);
+            while (visible.Length > 0 && MeasureTextWidth(visible) > contentW)
+                visible = visible.Substring(0, visible.Length - 1);
+
+            // Allow clicking inside the field to move the caret
+            Event? ev = Event.current;
+            if (ev != null && ev.type == EventType.MouseDown && ev.button == 0 && innerBox.Contains(ev.mousePosition))
+            {
+                float clickRelX = Math.Max(0f, ev.mousePosition.x - contentX);
+                int bestOffset = 0;
+                float bestDist = float.MaxValue;
+                for (int i = 0; i <= visible.Length; i++)
+                {
+                    float dist = Math.Abs(clickRelX - MeasureTextWidth(visible.Substring(0, i)));
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        bestOffset = i;
+                    }
+                }
+                _manager.EditingCaretPos = Math.Clamp(_textViewStart + bestOffset, 0, text.Length);
+                ev.Use();
+            }
+
+            Rect textRect = new(contentX, innerBox.y, contentW, innerBox.height);
+            if (text.Length == 0)
+            {
+                GUI.Label(textRect, "Type map label...", _textPlaceholderStyle!);
+            }
+            else
+            {
+                GUI.Label(textRect, visible, _textFieldStyle!);
+            }
+
+            // Draw blinking caret
+            if (Time.realtimeSinceStartup % 1f < 0.55f)
+            {
+                int caretInVisible = Math.Clamp(caret - _textViewStart, 0, visible.Length);
+                float caretOffsetX = MeasureTextWidth(visible.Substring(0, caretInVisible));
+                float caretX = Math.Clamp(contentX + caretOffsetX, contentX, contentX + contentW - 2f);
+                GUI.DrawTexture(new Rect(caretX, innerBox.y + 4f, 1.5f, innerBox.height - 8f), _caretTex!);
+            }
+        }
+
+        private float MeasureTextWidth(string sample)
+        {
+            if (string.IsNullOrEmpty(sample)) return 0f;
+            float withMarker = _textFieldStyle!.CalcSize(new GUIContent(sample + "|")).x;
+            float markerOnly = _textFieldStyle!.CalcSize(new GUIContent("|")).x;
+            return Math.Max(0f, withMarker - markerOnly);
+        }
+
+        private void DrawToolButton(Rect rect, string label, Texture2D? icon, DrawingTool tool, bool cancelTextEdit)
+        {
+            bool active = _manager.CurrentTool == tool;
+            if (GUI.Button(rect, new GUIContent(label, icon, string.Empty), active ? _toolBtnActiveStyle! : _toolBtnStyle!))
+            {
+                if (cancelTextEdit)
+                    _manager.CancelTextEdit();
+                _manager.CurrentTool = tool;
+                _manager.SelectedStampIndex = -1;
             }
         }
 
@@ -223,6 +501,12 @@ namespace PaintInMap.UI
                     GUI.Label(new Rect(x, y, w, 18f), $"Icon Size: {(int)_manager.StampSize}", _labelStyle!);
                     y += 18f;
                     _manager.StampSize = Mathf.Round(GUI.HorizontalSlider(new Rect(x, y, w, 16f), _manager.StampSize, 10f, 64f));
+                    return y + 22f;
+
+                case DrawingTool.Text:
+                    GUI.Label(new Rect(x, y, w, 18f), $"Text Size: {(int)_manager.TextSize}", _labelStyle!);
+                    y += 18f;
+                    _manager.TextSize = Mathf.Round(GUI.HorizontalSlider(new Rect(x, y, w, 16f), _manager.TextSize, DrawingManager.MinTextSize, DrawingManager.MaxTextSize));
                     return y + 22f;
 
                 default:
@@ -263,6 +547,7 @@ namespace PaintInMap.UI
 
                     if (GUI.Button(tileRect, string.Empty, isSelected ? _tileActiveStyle! : _tileStyle!))
                     {
+                        _manager.CancelTextEdit();
                         _manager.SelectedStampIndex = idx;
                         _manager.CurrentTool = DrawingTool.Stamp;
                     }
@@ -283,7 +568,7 @@ namespace PaintInMap.UI
             float h = Padding;
             h += 24f; // Header
             h += 40f; // Slider row
-            h += 38f; // Pen & Eraser buttons
+            h += ToolBtnHeight * 3f + ToolBtnGap * 2f + 8f; // Stacked Pen, Eraser, Text buttons
             h += GridRows * TileSize + (GridRows - 1) * TileGap + 6f; // 3x3 square
             h += 30f; // Pagination
             h += 24f; // Undo & Clear
@@ -303,6 +588,8 @@ namespace PaintInMap.UI
 
             _penIconTex = CreatePenButtonIcon();
             _eraserIconTex = CreateEraserButtonIcon();
+            _textIconTex = CreateTextButtonIcon();
+            _caretTex = MakeSolidTex(new Color32(235, 228, 210, 245));
 
             _panelStyle = new GUIStyle(GUI.skin.box)
             {
@@ -335,6 +622,7 @@ namespace PaintInMap.UI
             {
                 fontSize = 11,
                 alignment = TextAnchor.MiddleCenter,
+                padding = new RectOffset(4, 4, 2, 2),
                 normal = { background = _bgBtn, textColor = Color.white },
                 hover = { background = _bgBtnHover, textColor = Color.white },
                 active = { background = _bgBtnActive, textColor = Color.white }
@@ -380,6 +668,37 @@ namespace PaintInMap.UI
                 normal = { background = _bgPanel, textColor = new Color(0.95f, 0.91f, 0.78f) }
             };
 
+            _popupHeaderStyle = new GUIStyle(_headerStyle)
+            {
+                fontSize = 12,
+                alignment = TextAnchor.MiddleLeft
+            };
+
+            _textBoxBorderStyle = new GUIStyle(GUI.skin.box)
+            {
+                normal = { background = MakeSolidTex(new Color32(72, 114, 152, 240)) }
+            };
+
+            _textBoxBgStyle = new GUIStyle(GUI.skin.box)
+            {
+                normal = { background = MakeSolidTex(new Color32(26, 28, 32, 248)) }
+            };
+
+            _textFieldStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 13,
+                alignment = TextAnchor.MiddleLeft,
+                wordWrap = false,
+                clipping = TextClipping.Clip,
+                padding = new RectOffset(0, 0, 0, 0),
+                normal = { textColor = Color.white }
+            };
+
+            _textPlaceholderStyle = new GUIStyle(_textFieldStyle)
+            {
+                normal = { textColor = new Color(0.58f, 0.58f, 0.60f, 0.85f) }
+            };
+
             _stylesInitialized = true;
         }
 
@@ -394,12 +713,11 @@ namespace PaintInMap.UI
             return tex;
         }
 
-        private static Texture2D CreatePenButtonIcon()
+        private static Texture2D CreateToolButtonIcon(Action<DrawingCanvas, Color32> drawShape)
         {
             var c = new DrawingCanvas(18, 18);
             var light = new Color32(235, 228, 210, 255);
-            c.DrawLine(3, 15, 14, 4, 1, light);
-            c.DrawLine(2, 16, 5, 15, 1, light);
+            drawShape(c, light);
             c.Apply();
             var tex = new Texture2D(18, 18, TextureFormat.RGBA32, false)
             {
@@ -412,22 +730,32 @@ namespace PaintInMap.UI
             return tex;
         }
 
+        private static Texture2D CreatePenButtonIcon()
+        {
+            return CreateToolButtonIcon((c, light) =>
+            {
+                c.DrawLine(3, 15, 14, 4, 1, light);
+                c.DrawLine(2, 16, 5, 15, 1, light);
+            });
+        }
+
         private static Texture2D CreateEraserButtonIcon()
         {
-            var c = new DrawingCanvas(18, 18);
-            var light = new Color32(235, 228, 210, 255);
-            c.DrawRect(3, 5, 12, 8, 1, light);
-            c.FillRect(4, 6, 5, 6, light);
-            c.Apply();
-            var tex = new Texture2D(18, 18, TextureFormat.RGBA32, false)
+            return CreateToolButtonIcon((c, light) =>
             {
-                filterMode = FilterMode.Bilinear,
-                hideFlags = HideFlags.DontUnloadUnusedAsset
-            };
-            tex.SetPixels32(c.Texture.GetPixels32());
-            tex.Apply(false);
-            UnityEngine.Object.Destroy(c.Texture);
-            return tex;
+                c.DrawRect(3, 5, 12, 8, 1, light);
+                c.FillRect(4, 6, 5, 6, light);
+            });
+        }
+
+        private static Texture2D CreateTextButtonIcon()
+        {
+            return CreateToolButtonIcon((c, light) =>
+            {
+                c.DrawLine(4, 4, 13, 4, 2, light);
+                c.DrawLine(8, 4, 8, 14, 2, light);
+                c.DrawLine(6, 14, 11, 14, 1, light);
+            });
         }
     }
 }

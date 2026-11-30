@@ -16,6 +16,20 @@ namespace PaintInMap.Data
         public string? CustomPngBase64 { get; set; }
     }
 
+    /// <summary>Serializable placed text label entry</summary>
+    [Serializable]
+    public class PlacedTextSaveData
+    {
+        /// <summary>Label text content</summary>
+        public string Text { get; set; } = "";
+        /// <summary>Normalized X coordinate [0..1]</summary>
+        public float NormX { get; set; }
+        /// <summary>Normalized Y coordinate [0..1]</summary>
+        public float NormY { get; set; }
+        /// <summary>Font size in reference canvas pixels</summary>
+        public float FontSize { get; set; } = 16f;
+    }
+
     /// <summary>
     /// Data structure for serializing drawing data per save slot and region.
     /// </summary>
@@ -39,5 +53,8 @@ namespace PaintInMap.Data
 
         /// <summary>Placed high-resolution stamps</summary>
         public List<PlacedStampSaveData>? Stamps { get; set; }
+
+        /// <summary>Placed text annotations</summary>
+        public List<PlacedTextSaveData>? TextLabels { get; set; }
     }
 }

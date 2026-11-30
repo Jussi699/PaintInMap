@@ -10,18 +10,22 @@ namespace PaintInMap.Drawing
         /// <summary>Paint-style eraser</summary>
         Eraser,
         /// <summary>Icon stamp placement</summary>
-        Stamp
+        Stamp,
+        /// <summary>Text annotation placement</summary>
+        Text
     }
 
     internal sealed class UndoEntry
     {
         public UndoPatch? CanvasPatch { get; }
         public List<PlacedStamp>? StampsBefore { get; }
+        public List<PlacedTextLabel>? LabelsBefore { get; }
 
-        public UndoEntry(UndoPatch? canvasPatch, List<PlacedStamp>? stampsBefore)
+        public UndoEntry(UndoPatch? canvasPatch, List<PlacedStamp>? stampsBefore, List<PlacedTextLabel>? labelsBefore = null)
         {
             CanvasPatch = canvasPatch;
             StampsBefore = stampsBefore;
+            LabelsBefore = labelsBefore;
         }
     }
 
@@ -37,6 +41,16 @@ namespace PaintInMap.Drawing
         private const int MaxUndoSteps = 20;
         private const float WarningDuration = 3f;
         private const float HotkeyCooldownSeconds = 0.2f;
+        private const float BaseTextFontSize = 48f;
+
+        /// <summary>Minimum allowed text label font size in canvas pixels</summary>
+        public const float MinTextSize = 2f;
+
+        /// <summary>Maximum allowed text label font size in canvas pixels</summary>
+        public const float MaxTextSize = 80f;
+
+        /// <summary>Maximum allowed character length for a map label</summary>
+        public const int MaxTextLabelLength = 80;
 
         /// <summary>Charcoal color matching TLD map markings</summary>
         private static readonly Color32 CharcoalColor = new(30, 29, 27, 245);
@@ -59,8 +73,23 @@ namespace PaintInMap.Drawing
         /// <summary>Current stamp size in canvas pixels</summary>
         public float StampSize { get; set; }
 
+        /// <summary>Current text font size in canvas pixels</summary>
+        public float TextSize { get; set; }
+
         /// <summary>Selected stamp index (-1 if none)</summary>
         public int SelectedStampIndex { get; set; } = -1;
+
+        /// <summary>True when the inline map text input popup is open</summary>
+        public bool IsEditingText => _isEditingText;
+
+        /// <summary>Current text value inside the inline text input popup</summary>
+        public string EditingText { get; set; } = "";
+
+        /// <summary>Current font size for the label being created or edited</summary>
+        public float EditingFontSize { get; set; } = 16f;
+
+        /// <summary>Current caret index inside EditingText [0..EditingText.Length]</summary>
+        public int EditingCaretPos { get; set; }
 
         /// <summary>All available stamps (extracted vanilla icons + built-in charcoal presets)</summary>
         public List<StampDefinition> Stamps { get; }
@@ -75,7 +104,16 @@ namespace PaintInMap.Drawing
         private readonly SaveManager _saveManager;
         private readonly List<UndoEntry> _undoStack = new();
         private readonly List<PlacedStamp> _placedStamps = new();
+        private readonly List<PlacedTextLabel> _textLabels = new();
         private List<PlacedStamp>? _strokeStampsBefore;
+        private List<PlacedTextLabel>? _strokeLabelsBefore;
+
+        // Inline text label editing state
+        private bool _isEditingText;
+        private int _editingLabelIndex = -1;
+        private float _editingNormX;
+        private float _editingNormY;
+        private float _blockKeyboardUntilRealtime = -10f;
 
         // IMGUI event tracking
         private readonly HashSet<KeyCode> _imguiHeldKeys = new();
@@ -102,6 +140,8 @@ namespace PaintInMap.Drawing
 
         private Texture2D? _penCursorTex;
         private Texture2D? _whitePixelTex;
+        private GUIStyle? _mapTextStyle;
+        private GUIStyle? _mapTextOutlineStyle;
 
         /// <summary>Constructor</summary>
         public DrawingManager()
@@ -109,16 +149,103 @@ namespace PaintInMap.Drawing
             EraserSize = Math.Clamp(Settings.Instance.defaultEraserSize, 1f, 50f);
             BrushSize = Math.Clamp(Settings.Instance.defaultBrushSize, 1f, 15f);
             StampSize = Math.Clamp(Settings.Instance.defaultStampSize, 10f, 64f);
+            TextSize = Math.Clamp(Settings.Instance.defaultTextSize, MinTextSize, MaxTextSize);
 
             Stamps = DrawStamps.CreateBuiltInStamps();
             _toolPanel = new ToolPanel(this);
             _saveManager = new SaveManager();
         }
 
+        /// <summary>True when game keyboard shortcuts (Esc/M/Pause) should be blocked while typing a label</summary>
+        public bool IsBlockingGameKeyboardInput()
+        {
+            return _isMapOpen && (_isEditingText || Time.realtimeSinceStartup < _blockKeyboardUntilRealtime);
+        }
+
         /// <summary>True if the mouse cursor is hovering any Paint in Map UI element or dragging a control</summary>
         public bool IsPointerOverModUI()
         {
             return _isMapOpen && (_toolPanel.IsMouseOverAnyUI() || _mouseCapturedByUI || GUIUtility.hotControl != 0);
+        }
+
+        /// <summary>Adjust the font size of the active inline text edit</summary>
+        public void AdjustEditingTextSize(float delta)
+        {
+            EditingFontSize = Math.Clamp(MathF.Round(EditingFontSize + delta), MinTextSize, MaxTextSize);
+            TextSize = EditingFontSize;
+        }
+
+        /// <summary>Commit the active inline text edit (creates, updates, or deletes if cleared)</summary>
+        public void CommitTextEdit()
+        {
+            if (!_isEditingText) return;
+
+            string trimmed = (EditingText ?? string.Empty).Trim();
+            if (_editingLabelIndex >= 0 && _editingLabelIndex < _textLabels.Count)
+            {
+                if (string.IsNullOrEmpty(trimmed))
+                {
+                    DeleteEditingTextLabel();
+                    return;
+                }
+
+                var labelsBefore = CloneTextLabelList(_textLabels);
+                PushUndoEntry(new UndoEntry(null, null, labelsBefore));
+
+                var target = _textLabels[_editingLabelIndex];
+                target.Text = trimmed;
+                target.FontSize = EditingFontSize;
+                target.CachedBaseSize = Vector2.zero;
+                _hasUnsavedChanges = true;
+            }
+            else if (!string.IsNullOrEmpty(trimmed))
+            {
+                var labelsBefore = CloneTextLabelList(_textLabels);
+                PushUndoEntry(new UndoEntry(null, null, labelsBefore));
+
+                _textLabels.Add(new PlacedTextLabel(trimmed, _editingNormX, _editingNormY, EditingFontSize));
+                _hasUnsavedChanges = true;
+            }
+
+            CloseTextEditor(blockEscapeBriefly: true);
+        }
+
+        /// <summary>Delete the text label currently open in the editor</summary>
+        public void DeleteEditingTextLabel()
+        {
+            if (!_isEditingText) return;
+
+            if (_editingLabelIndex >= 0 && _editingLabelIndex < _textLabels.Count)
+            {
+                var labelsBefore = CloneTextLabelList(_textLabels);
+                PushUndoEntry(new UndoEntry(null, null, labelsBefore));
+                _textLabels.RemoveAt(_editingLabelIndex);
+                _hasUnsavedChanges = true;
+            }
+
+            CloseTextEditor(blockEscapeBriefly: true);
+        }
+
+        /// <summary>Close the inline text editor without saving changes</summary>
+        public void CancelTextEdit(bool blockEscapeBriefly = false)
+        {
+            if (!_isEditingText) return;
+            CloseTextEditor(blockEscapeBriefly);
+        }
+
+        private void CloseTextEditor(bool blockEscapeBriefly)
+        {
+            _isEditingText = false;
+            _editingLabelIndex = -1;
+            EditingText = "";
+            EditingCaretPos = 0;
+
+            try { Input.imeCompositionMode = IMECompositionMode.Auto; } catch { }
+
+            _toolPanel.ClearTextPopupRect();
+
+            if (blockEscapeBriefly)
+                _blockKeyboardUntilRealtime = Time.realtimeSinceStartup + 0.15f;
         }
 
         /// <summary>Toggle drawing mode when clicked from the on-map UI badge</summary>
@@ -184,6 +311,8 @@ namespace PaintInMap.Drawing
         /// <summary>Called when Panel_Map closes</summary>
         public void OnMapClosed()
         {
+            CancelTextEdit();
+
             if (IsDrawingMode)
                 DeactivateDrawingMode();
             else
@@ -223,6 +352,10 @@ namespace PaintInMap.Drawing
 
                 SyncSaveAndRegion(_panelMap);
 
+                // Do not toggle drawing mode or run Ctrl+Z while typing inside the map text popup
+                if (_isEditingText)
+                    return;
+
                 if (IsHotkeyTriggered())
                 {
                     if (IsDrawingMode)
@@ -261,6 +394,7 @@ namespace PaintInMap.Drawing
                 _lastMapGuiRect = GetMapCanvasGuiRect(_panelMap);
                 _canvas.Render(_lastMapGuiRect);
                 RenderPlacedStamps(_lastMapGuiRect);
+                RenderTextLabels(_lastMapGuiRect);
             }
 
             if (_showNoCharcoalWarning)
@@ -274,34 +408,45 @@ namespace PaintInMap.Drawing
 
             _toolPanel.Draw();
 
+            if (_isEditingText)
+            {
+                Vector2 anchorScreenPos = new(
+                    _lastMapGuiRect.x + _editingNormX * _lastMapGuiRect.width,
+                    _lastMapGuiRect.y + _editingNormY * _lastMapGuiRect.height);
+                _toolPanel.DrawTextInputPopup(anchorScreenPos, _editingLabelIndex >= 0);
+            }
+
             // Process map canvas mouse input synchronously in OnGUI AFTER all UI widgets have had first priority
             HandleMapMouseEvent(_lastMapGuiRect);
 
             DrawCursor(_lastMapGuiRect);
         }
 
-        /// <summary>Save the active drawing canvas and placed stamps to disk if modified</summary>
+        /// <summary>Save the active drawing canvas, placed stamps, and text labels to disk if modified</summary>
         public void SaveCurrentDrawing()
         {
             if (_hasUnsavedChanges && _canvas != null && !string.IsNullOrEmpty(_currentRegionKey))
             {
-                _saveManager.SaveDrawing(_currentSaveSlot, _currentRegionKey, _canvas, _placedStamps);
+                _saveManager.SaveDrawing(_currentSaveSlot, _currentRegionKey, _canvas, _placedStamps, _textLabels);
                 _hasUnsavedChanges = false;
             }
         }
 
-        /// <summary>Clear the active canvas and all placed stamps (with instant undo)</summary>
+        /// <summary>Clear the active canvas, stamps, and text labels (with instant undo)</summary>
         public void ClearCanvas()
         {
             if (_canvas == null) return;
-            if (_canvas.IsEmpty() && _placedStamps.Count == 0) return;
+            CancelTextEdit();
+            if (_canvas.IsEmpty() && _placedStamps.Count == 0 && _textLabels.Count == 0) return;
 
             var patch = _canvas.CaptureClearUndoPatch();
             var stampsCopy = _placedStamps.Count > 0 ? CloneStampList(_placedStamps) : null;
-            PushUndoEntry(new UndoEntry(patch, stampsCopy));
+            var labelsCopy = _textLabels.Count > 0 ? CloneTextLabelList(_textLabels) : null;
+            PushUndoEntry(new UndoEntry(patch, stampsCopy, labelsCopy));
 
             _canvas.Clear();
             ClearPlacedStamps();
+            _textLabels.Clear();
             _hasUnsavedChanges = true;
         }
 
@@ -309,6 +454,8 @@ namespace PaintInMap.Drawing
         public void Undo()
         {
             if (_canvas == null || _undoStack.Count == 0) return;
+
+            CancelTextEdit();
 
             if (_wasDrawingStroke)
                 FinishActiveStroke();
@@ -323,6 +470,12 @@ namespace PaintInMap.Drawing
             {
                 ClearPlacedStamps();
                 _placedStamps.AddRange(entry.StampsBefore);
+            }
+
+            if (entry.LabelsBefore != null)
+            {
+                _textLabels.Clear();
+                _textLabels.AddRange(entry.LabelsBefore);
             }
 
             _hasUnsavedChanges = true;
@@ -412,6 +565,19 @@ namespace PaintInMap.Drawing
                         ev.Use();
                     }
                     break;
+
+                case DrawingTool.Text:
+                    if (_wasDrawingStroke)
+                        FinishActiveStroke();
+                    if (ev.type == EventType.MouseDown)
+                    {
+                        if (_isEditingText)
+                            CommitTextEdit();
+                        else
+                            HandleTextClick(mouseGui, normX, normY, mapGuiRect);
+                        ev.Use();
+                    }
+                    break;
             }
 
             _lastCanvasPos = new Vector2(canvasX, canvasY);
@@ -430,20 +596,141 @@ namespace PaintInMap.Drawing
 
                 _canvas.BeginUndoCapture();
                 _strokeStampsBefore = erase && _placedStamps.Count > 0 ? CloneStampList(_placedStamps) : null;
+                _strokeLabelsBefore = erase && _textLabels.Count > 0 ? CloneTextLabelList(_textLabels) : null;
                 _canvas.DrawBrushDot(x, y, diameter, CharcoalColor, erase);
                 if (erase)
+                {
                     EraseStampsAlongLine(x, y, x, y, diameter * 0.5f);
+                    EraseTextLabelsAlongLine(x, y, x, y, diameter * 0.5f);
+                }
                 _wasDrawingStroke = true;
             }
             else if (eventType == EventType.MouseDrag)
             {
                 _canvas.DrawBrushLine((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter, CharcoalColor, erase);
                 if (erase)
+                {
                     EraseStampsAlongLine((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter * 0.5f);
+                    EraseTextLabelsAlongLine((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter * 0.5f);
+                }
             }
 
             _canvas.Apply();
             _hasUnsavedChanges = true;
+        }
+
+        private void HandleTextClick(Vector2 mouseGui, float normX, float normY, Rect mapGuiRect)
+        {
+            int hitIdx = FindTextLabelAtScreenPos(mouseGui, mapGuiRect);
+            if (hitIdx >= 0)
+            {
+                var existing = _textLabels[hitIdx];
+                _editingLabelIndex = hitIdx;
+                _editingNormX = existing.NormX;
+                _editingNormY = existing.NormY;
+                EditingText = existing.Text;
+                EditingFontSize = Math.Clamp(existing.FontSize, MinTextSize, MaxTextSize);
+                TextSize = EditingFontSize;
+            }
+            else
+            {
+                _editingLabelIndex = -1;
+                _editingNormX = normX;
+                _editingNormY = normY;
+                EditingText = "";
+                EditingFontSize = Math.Clamp(TextSize, MinTextSize, MaxTextSize);
+            }
+
+            _isEditingText = true;
+            EditingCaretPos = EditingText.Length;
+            try { Input.imeCompositionMode = IMECompositionMode.On; } catch { }
+        }
+
+        private int FindTextLabelAtScreenPos(Vector2 screenPos, Rect mapGuiRect)
+        {
+            if (_textLabels.Count == 0 || mapGuiRect.width <= 0f) return -1;
+
+            float zoomScale = mapGuiRect.width / CanvasResolution;
+            for (int i = _textLabels.Count - 1; i >= 0; i--)
+            {
+                Rect screenRect = GetTextLabelScreenRect(_textLabels[i], mapGuiRect, zoomScale);
+                Rect padded = new(screenRect.x - 4f, screenRect.y - 3f, screenRect.width + 8f, screenRect.height + 6f);
+                if (padded.Contains(screenPos))
+                    return i;
+            }
+            return -1;
+        }
+
+        private Rect GetTextLabelScreenRect(PlacedTextLabel label, Rect mapGuiRect, float zoomScale)
+        {
+            EnsureTextStyles();
+            Vector2 baseSize = label.CachedBaseSize;
+            if (baseSize.x <= 0f || baseSize.y <= 0f)
+            {
+                Vector2 measured = _mapTextStyle!.CalcSize(new GUIContent(label.Text));
+                baseSize = new Vector2(measured.x + 6f, measured.y + 2f);
+                label.CachedBaseSize = baseSize;
+            }
+
+            float scale = (label.FontSize / BaseTextFontSize) * zoomScale;
+            float w = baseSize.x * scale;
+            float h = baseSize.y * scale;
+            float sx = mapGuiRect.x + label.NormX * mapGuiRect.width;
+            float sy = mapGuiRect.y + label.NormY * mapGuiRect.height;
+            return new Rect(sx - w * 0.5f, sy - h * 0.5f, w, h);
+        }
+
+        private void RenderTextLabels(Rect mapGuiRect)
+        {
+            if (_textLabels.Count == 0) return;
+
+            EnsureTextStyles();
+            EnsureCursorAssets();
+
+            float zoomScale = mapGuiRect.width / CanvasResolution;
+            int hoveredIdx = IsDrawingMode && CurrentTool == DrawingTool.Text && !_isEditingText && !_toolPanel.IsMouseOverAnyUI()
+                ? FindTextLabelAtScreenPos(GetMouseGuiPosition(), mapGuiRect)
+                : -1;
+
+            for (int i = 0; i < _textLabels.Count; i++)
+            {
+                var lbl = _textLabels[i];
+                if (string.IsNullOrEmpty(lbl.Text)) continue;
+
+                var content = new GUIContent(lbl.Text);
+                Vector2 measured = _mapTextStyle!.CalcSize(content);
+                Vector2 baseSize = new(measured.x + 6f, measured.y + 2f);
+                lbl.CachedBaseSize = baseSize;
+
+                float sx = mapGuiRect.x + lbl.NormX * mapGuiRect.width;
+                float sy = mapGuiRect.y + lbl.NormY * mapGuiRect.height;
+                float scale = (lbl.FontSize / BaseTextFontSize) * zoomScale;
+                if (scale <= 0.0005f) continue;
+
+                Matrix4x4 prevMatrix = GUI.matrix;
+                try
+                {
+                    GUIUtility.ScaleAroundPivot(new Vector2(scale, scale), new Vector2(sx, sy));
+                    Rect baseRect = new(sx - baseSize.x * 0.5f, sy - baseSize.y * 0.5f, baseSize.x, baseSize.y);
+
+                    const float outlineOffset = 1.6f;
+                    GUI.Label(new Rect(baseRect.x - outlineOffset, baseRect.y, baseRect.width, baseRect.height), content, _mapTextOutlineStyle!);
+                    GUI.Label(new Rect(baseRect.x + outlineOffset, baseRect.y, baseRect.width, baseRect.height), content, _mapTextOutlineStyle!);
+                    GUI.Label(new Rect(baseRect.x, baseRect.y - outlineOffset, baseRect.width, baseRect.height), content, _mapTextOutlineStyle!);
+                    GUI.Label(new Rect(baseRect.x, baseRect.y + outlineOffset, baseRect.width, baseRect.height), content, _mapTextOutlineStyle!);
+                    GUI.Label(baseRect, content, _mapTextStyle!);
+                }
+                finally
+                {
+                    GUI.matrix = prevMatrix;
+                }
+
+                if (i == hoveredIdx || (_isEditingText && i == _editingLabelIndex))
+                {
+                    Rect screenRect = new(sx - baseSize.x * scale * 0.5f - 3f, sy - baseSize.y * scale * 0.5f - 2f, baseSize.x * scale + 6f, baseSize.y * scale + 4f);
+                    DrawRectOutline(screenRect, 1.5f, new Color(0.95f, 0.85f, 0.55f, 0.9f));
+                }
+            }
         }
 
         private void HandleStampPlace(float normX, float normY)
@@ -634,17 +921,19 @@ namespace PaintInMap.Drawing
 
             if (saveSlot != _currentSaveSlot || regionKey != _currentRegionKey || _canvas == null)
             {
+                CancelTextEdit();
                 SaveCurrentDrawing();
                 _currentSaveSlot = saveSlot;
                 _currentRegionKey = regionKey;
                 ClearUndoStack();
                 ClearPlacedStamps();
+                _textLabels.Clear();
                 _wasDrawingStroke = false;
                 _hasUnsavedChanges = false;
 
                 _canvas ??= new DrawingCanvas(CanvasResolution, CanvasResolution);
                 _canvas.Clear();
-                _saveManager.LoadDrawing(_currentSaveSlot, _currentRegionKey, _canvas, _placedStamps, Stamps);
+                _saveManager.LoadDrawing(_currentSaveSlot, _currentRegionKey, _canvas, _placedStamps, _textLabels, Stamps);
             }
         }
 
@@ -748,6 +1037,8 @@ namespace PaintInMap.Drawing
 
         private void DeactivateDrawingMode()
         {
+            CancelTextEdit();
+
             if (_wasDrawingStroke)
                 FinishActiveStroke();
 
@@ -797,14 +1088,37 @@ namespace PaintInMap.Drawing
             }
         }
 
+        private void EraseTextLabelsAlongLine(int x0, int y0, int x1, int y1, float radius)
+        {
+            if (_textLabels.Count == 0) return;
+
+            int dx = Math.Abs(x1 - x0);
+            int dy = Math.Abs(y1 - y0);
+            int steps = Math.Max(1, Math.Max(dx, dy) / Math.Max(1, (int)MathF.Ceiling(radius * 0.5f)));
+
+            for (int s = 0; s <= steps; s++)
+            {
+                float t = steps == 0 ? 0f : (float)s / steps;
+                float cx = Mathf.Lerp(x0, x1, t);
+                float cy = Mathf.Lerp(y0, y1, t);
+
+                for (int i = _textLabels.Count - 1; i >= 0; i--)
+                {
+                    if (_textLabels[i].IntersectsCanvasCircle(cx, cy, radius, CanvasResolution, BaseTextFontSize))
+                        _textLabels.RemoveAt(i);
+                }
+            }
+        }
+
         private void FinishActiveStroke()
         {
             if (_canvas == null || !_wasDrawingStroke) return;
             _wasDrawingStroke = false;
             var patch = _canvas.EndUndoCapture();
-            if (patch != null || _strokeStampsBefore != null)
-                PushUndoEntry(new UndoEntry(patch, _strokeStampsBefore));
+            if (patch != null || _strokeStampsBefore != null || _strokeLabelsBefore != null)
+                PushUndoEntry(new UndoEntry(patch, _strokeStampsBefore, _strokeLabelsBefore));
             _strokeStampsBefore = null;
+            _strokeLabelsBefore = null;
         }
 
         private void PushUndoEntry(UndoEntry entry)
@@ -834,6 +1148,14 @@ namespace PaintInMap.Drawing
         private static List<PlacedStamp> CloneStampList(List<PlacedStamp> source)
         {
             var copy = new List<PlacedStamp>(source.Count);
+            for (int i = 0; i < source.Count; i++)
+                copy.Add(source[i].Clone());
+            return copy;
+        }
+
+        private static List<PlacedTextLabel> CloneTextLabelList(List<PlacedTextLabel> source)
+        {
+            var copy = new List<PlacedTextLabel>(source.Count);
             for (int i = 0; i < source.Count; i++)
                 copy.Add(source[i].Clone());
             return copy;
@@ -919,6 +1241,30 @@ namespace PaintInMap.Drawing
                     }
                     break;
                 }
+
+                case DrawingTool.Text:
+                {
+                    if (_isEditingText)
+                        break;
+
+                    const float h = 22f;
+                    const float cap = 5f;
+                    Color light = new(0.92f, 0.87f, 0.74f, 0.9f);
+                    Color dark = new(0.12f, 0.11f, 0.10f, 0.95f);
+
+                    Color prev = GUI.color;
+                    GUI.color = light;
+                    GUI.DrawTexture(new Rect(mouseGui.x - 1.5f, mouseGui.y - h * 0.5f - 1f, 3f, h + 2f), _whitePixelTex!);
+                    GUI.DrawTexture(new Rect(mouseGui.x - cap - 1f, mouseGui.y - h * 0.5f - 1f, cap * 2f + 2f, 3f), _whitePixelTex!);
+                    GUI.DrawTexture(new Rect(mouseGui.x - cap - 1f, mouseGui.y + h * 0.5f - 2f, cap * 2f + 2f, 3f), _whitePixelTex!);
+
+                    GUI.color = dark;
+                    GUI.DrawTexture(new Rect(mouseGui.x - 0.5f, mouseGui.y - h * 0.5f, 1f, h), _whitePixelTex!);
+                    GUI.DrawTexture(new Rect(mouseGui.x - cap, mouseGui.y - h * 0.5f, cap * 2f, 1f), _whitePixelTex!);
+                    GUI.DrawTexture(new Rect(mouseGui.x - cap, mouseGui.y + h * 0.5f - 1f, cap * 2f, 1f), _whitePixelTex!);
+                    GUI.color = prev;
+                    break;
+                }
             }
         }
 
@@ -931,6 +1277,27 @@ namespace PaintInMap.Drawing
             GUI.DrawTexture(new Rect(rect.x, rect.y, thickness, rect.height), _whitePixelTex!);
             GUI.DrawTexture(new Rect(rect.xMax - thickness, rect.y, thickness, rect.height), _whitePixelTex!);
             GUI.color = prev;
+        }
+
+        private void EnsureTextStyles()
+        {
+            if (_mapTextStyle != null && _mapTextOutlineStyle != null)
+                return;
+
+            _mapTextStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = (int)BaseTextFontSize,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+                wordWrap = false,
+                clipping = TextClipping.Overflow,
+                normal = { textColor = new Color(0.11f, 0.10f, 0.09f, 0.96f) }
+            };
+
+            _mapTextOutlineStyle = new GUIStyle(_mapTextStyle)
+            {
+                normal = { textColor = new Color(0.86f, 0.80f, 0.69f, 0.88f) }
+            };
         }
 
         private void EnsureCursorAssets()

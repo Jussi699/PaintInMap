@@ -34,8 +34,13 @@ namespace PaintInMap.Data
             }
         }
 
-        /// <summary>Save the current canvas and placed stamps for a given save slot and region</summary>
-        public void SaveDrawing(string saveSlot, string regionName, DrawingCanvas canvas, List<PlacedStamp> placedStamps)
+        /// <summary>Save the current canvas, placed stamps, and text labels for a given save slot and region</summary>
+        public void SaveDrawing(
+            string saveSlot,
+            string regionName,
+            DrawingCanvas canvas,
+            List<PlacedStamp> placedStamps,
+            List<PlacedTextLabel> textLabels)
         {
             if (string.IsNullOrEmpty(regionName)) return;
 
@@ -47,7 +52,7 @@ namespace PaintInMap.Data
                     Directory.CreateDirectory(dir);
 
                 bool hasCanvas = !canvas.IsEmpty();
-                if (!hasCanvas && placedStamps.Count == 0)
+                if (!hasCanvas && placedStamps.Count == 0 && textLabels.Count == 0)
                 {
                     if (File.Exists(filePath))
                         File.Delete(filePath);
@@ -68,6 +73,21 @@ namespace PaintInMap.Data
                     });
                 }
 
+                var serializedLabels = new List<PlacedTextSaveData>(textLabels.Count);
+                foreach (var lbl in textLabels)
+                {
+                    if (string.IsNullOrWhiteSpace(lbl.Text))
+                        continue;
+
+                    serializedLabels.Add(new PlacedTextSaveData
+                    {
+                        Text = lbl.Text,
+                        NormX = lbl.NormX,
+                        NormY = lbl.NormY,
+                        FontSize = lbl.FontSize
+                    });
+                }
+
                 var saveData = new DrawingSaveData
                 {
                     SceneName = regionName,
@@ -75,7 +95,8 @@ namespace PaintInMap.Data
                     Width = canvas.Width,
                     Height = canvas.Height,
                     ModVersion = BuildInfo.Version,
-                    Stamps = serializedStamps
+                    Stamps = serializedStamps,
+                    TextLabels = serializedLabels
                 };
 
                 string json = JsonSerializer.Serialize(saveData, new JsonSerializerOptions
@@ -91,12 +112,13 @@ namespace PaintInMap.Data
             }
         }
 
-        /// <summary>Load saved canvas and placed stamps for a given save slot and region</summary>
+        /// <summary>Load saved canvas, placed stamps, and text labels for a given save slot and region</summary>
         public void LoadDrawing(
             string saveSlot,
             string regionName,
             DrawingCanvas canvas,
             List<PlacedStamp> targetStamps,
+            List<PlacedTextLabel> targetTextLabels,
             IReadOnlyList<StampDefinition> availableDefinitions)
         {
             if (string.IsNullOrEmpty(regionName)) return;
@@ -141,6 +163,20 @@ namespace PaintInMap.Data
                             placed.LoadCustomPng(Convert.FromBase64String(stData.CustomPngBase64));
                         }
                         targetStamps.Add(placed);
+                    }
+                }
+
+                if (saveData.TextLabels != null && saveData.TextLabels.Count > 0)
+                {
+                    foreach (var lblData in saveData.TextLabels)
+                    {
+                        if (string.IsNullOrWhiteSpace(lblData.Text))
+                            continue;
+
+                        float size = lblData.FontSize >= 2f
+                            ? Math.Clamp(lblData.FontSize, 2f, 80f)
+                            : 16f;
+                        targetTextLabels.Add(new PlacedTextLabel(lblData.Text, lblData.NormX, lblData.NormY, size));
                     }
                 }
             }
