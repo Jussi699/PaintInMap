@@ -9,7 +9,7 @@
         /// <summary>Mod author</summary>
         public const string Author = "Jusssi699";
         /// <summary>Current version (SemVer)</summary>
-        public const string Version = "1.1.0";
+        public const string Version = "1.0.0";
         /// <summary>Display name shown in ModSettings GUI</summary>
         public const string GUIName = "Paint in Map";
         /// <summary>Minimum MelonLoader version required</summary>
