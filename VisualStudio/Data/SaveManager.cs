@@ -69,6 +69,7 @@ namespace PaintInMap.Data
                         NormX = st.NormX,
                         NormY = st.NormY,
                         Size = st.Size,
+                        Rotation = st.Rotation,
                         CustomPngBase64 = customPng != null ? Convert.ToBase64String(customPng) : null
                     });
                 }
@@ -157,7 +158,7 @@ namespace PaintInMap.Data
                         if (!lookup.TryGetValue(resolvedName, out var def))
                             continue;
 
-                        var placed = new PlacedStamp(def, stData.NormX, stData.NormY, stData.Size);
+                        var placed = new PlacedStamp(def, stData.NormX, stData.NormY, stData.Size, stData.Rotation);
                         if (!string.IsNullOrEmpty(stData.CustomPngBase64))
                         {
                             placed.LoadCustomPng(Convert.FromBase64String(stData.CustomPngBase64));

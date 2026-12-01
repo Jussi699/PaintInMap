@@ -24,6 +24,9 @@ namespace PaintInMap.Drawing
         /// <summary>Stamp size in canvas pixels (reference 2560x2560 space)</summary>
         public float Size { get; }
 
+        /// <summary>Clockwise rotation in degrees [0..360)</summary>
+        public float Rotation { get; }
+
         /// <summary>Shared stamp definition</summary>
         public StampDefinition Definition { get; }
 
@@ -34,19 +37,20 @@ namespace PaintInMap.Drawing
         public Texture2D RenderTexture => _customTexture != null ? _customTexture : Definition.CharcoalTexture;
 
         /// <summary>Constructor</summary>
-        public PlacedStamp(StampDefinition definition, float normX, float normY, float size)
+        public PlacedStamp(StampDefinition definition, float normX, float normY, float size, float rotation = 0f)
         {
             Definition = definition;
             StampName = definition.Name;
             NormX = normX;
             NormY = normY;
             Size = size;
+            Rotation = ((rotation % 360f) + 360f) % 360f;
         }
 
         /// <summary>Clone this stamp (for Undo history)</summary>
         public PlacedStamp Clone()
         {
-            var copy = new PlacedStamp(Definition, NormX, NormY, Size);
+            var copy = new PlacedStamp(Definition, NormX, NormY, Size, Rotation);
             if (_customPixelsBottomUp != null)
             {
                 copy._customW = _customW;
@@ -100,12 +104,13 @@ namespace PaintInMap.Drawing
             float stampCenterX = NormX * canvasResolution;
             float stampCenterY = NormY * canvasResolution;
             float halfSize = Size * 0.5f;
+            float maxExtent = Math.Abs(Rotation) > 0.01f ? halfSize * 1.42f : halfSize;
 
-            // Fast bounding box check
-            if (eraserCanvasX + eraserCanvasRadius < stampCenterX - halfSize ||
-                eraserCanvasX - eraserCanvasRadius > stampCenterX + halfSize ||
-                eraserCanvasY + eraserCanvasRadius < stampCenterY - halfSize ||
-                eraserCanvasY - eraserCanvasRadius > stampCenterY + halfSize)
+            // Fast bounding box check (expanded for rotated corners when rotated)
+            if (eraserCanvasX + eraserCanvasRadius < stampCenterX - maxExtent ||
+                eraserCanvasX - eraserCanvasRadius > stampCenterX + maxExtent ||
+                eraserCanvasY + eraserCanvasRadius < stampCenterY - maxExtent ||
+                eraserCanvasY - eraserCanvasRadius > stampCenterY + maxExtent)
             {
                 return true;
             }
@@ -113,9 +118,22 @@ namespace PaintInMap.Drawing
             EnsureCustomPixels();
             if (_customPixelsBottomUp == null) return true;
 
-            // Map eraser circle into custom texture's top-down coordinates
-            float localCX = ((eraserCanvasX - (stampCenterX - halfSize)) / Size) * _customW;
-            float localCY = ((eraserCanvasY - (stampCenterY - halfSize)) / Size) * _customH;
+            // Map eraser circle from rotated screen/canvas space back into unrotated local texture space
+            float dxCanvas = eraserCanvasX - stampCenterX;
+            float dyCanvas = eraserCanvasY - stampCenterY;
+            float localOffsetX = dxCanvas;
+            float localOffsetY = dyCanvas;
+            if (Math.Abs(Rotation) > 0.01f)
+            {
+                float rad = Rotation * (MathF.PI / 180f);
+                float cos = MathF.Cos(rad);
+                float sin = MathF.Sin(rad);
+                localOffsetX = dxCanvas * cos + dyCanvas * sin;
+                localOffsetY = -dxCanvas * sin + dyCanvas * cos;
+            }
+
+            float localCX = ((localOffsetX + halfSize) / Size) * _customW;
+            float localCY = ((localOffsetY + halfSize) / Size) * _customH;
             float localR = (eraserCanvasRadius / Size) * _customW;
             float localR2 = localR * localR;
 

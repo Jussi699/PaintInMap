@@ -541,7 +541,9 @@ namespace PaintInMap.UI
                     return y + 22f;
 
                 case DrawingTool.Stamp:
-                    GUI.Label(new Rect(x, y, w, 18f), $"Icon Size: {(int)_manager.StampSize}", _labelStyle!);
+                    GUI.Label(new Rect(x, y, w - 28f, 18f), $"Icon: {(int)_manager.StampSize} | {(int)_manager.StampRotation}°", _labelStyle!);
+                    if (GUI.Button(new Rect(x + w - 24f, y, 24f, 17f), "R", _smallBtnStyle!))
+                        _manager.RotateStamp(45f);
                     y += 18f;
                     _manager.StampSize = Mathf.Round(GUI.HorizontalSlider(new Rect(x, y, w, 16f), _manager.StampSize, 10f, 64f));
                     return y + 22f;

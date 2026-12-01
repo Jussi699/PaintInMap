@@ -73,6 +73,9 @@ namespace PaintInMap.Drawing
         /// <summary>Current stamp size in canvas pixels</summary>
         public float StampSize { get; set; }
 
+        /// <summary>Active stamp rotation in degrees [0..360)</summary>
+        public float StampRotation { get; private set; }
+
         /// <summary>Current text font size in canvas pixels</summary>
         public float TextSize { get; set; }
 
@@ -176,6 +179,12 @@ namespace PaintInMap.Drawing
         {
             EditingFontSize = Math.Clamp(MathF.Round(EditingFontSize + delta), MinTextSize, MaxTextSize);
             TextSize = EditingFontSize;
+        }
+
+        /// <summary>Rotate the active stamp preview angle in degrees (wrapped to [0..360))</summary>
+        public void RotateStamp(float deltaDegrees)
+        {
+            StampRotation = ((StampRotation + deltaDegrees) % 360f + 360f) % 360f;
         }
 
         /// <summary>Commit the active inline text edit (creates, updates, or deletes if cleared)</summary>
@@ -374,6 +383,14 @@ namespace PaintInMap.Drawing
                 {
                     Undo();
                 }
+
+                if (CurrentTool == DrawingTool.Stamp &&
+                    Settings.Instance.toggleDrawingKey != KeyCode.R &&
+                    IsKeyJustPressed(KeyCode.R))
+                {
+                    bool reverse = IsKeyHeld(KeyCode.LeftShift) || IsKeyHeld(KeyCode.RightShift);
+                    RotateStamp(reverse ? -45f : 45f);
+                }
             }
             finally
             {
@@ -531,6 +548,18 @@ namespace PaintInMap.Drawing
 
             if (_mouseCapturedByUI)
                 return;
+
+            // Scroll wheel rotates active stamp by 15 degrees per notch when hovering the map
+            if (CurrentTool == DrawingTool.Stamp && ev.type == EventType.ScrollWheel && mapGuiRect.Contains(ev.mousePosition))
+            {
+                float delta = ev.delta.y > 0f ? 15f : ev.delta.y < 0f ? -15f : 0f;
+                if (delta != 0f)
+                {
+                    RotateStamp(delta);
+                    ev.Use();
+                }
+                return;
+            }
 
             // Only process left mouse button events on the map
             if (ev.button != 0) return;
@@ -745,7 +774,7 @@ namespace PaintInMap.Drawing
             PushUndoEntry(new UndoEntry(null, stampsBefore));
 
             float size = Math.Max(10f, StampSize);
-            _placedStamps.Add(new PlacedStamp(Stamps[SelectedStampIndex], normX, normY, size));
+            _placedStamps.Add(new PlacedStamp(Stamps[SelectedStampIndex], normX, normY, size, StampRotation));
             _hasUnsavedChanges = true;
         }
 
@@ -761,11 +790,30 @@ namespace PaintInMap.Drawing
                 float sx = mapGuiRect.x + st.NormX * mapGuiRect.width;
                 float sy = mapGuiRect.y + st.NormY * mapGuiRect.height;
 
-                GUI.DrawTexture(
+                DrawRotatedTexture(
                     new Rect(sx - screenSize * 0.5f, sy - screenSize * 0.5f, screenSize, screenSize),
                     st.RenderTexture,
-                    ScaleMode.ScaleToFit,
-                    true);
+                    st.Rotation);
+            }
+        }
+
+        private static void DrawRotatedTexture(Rect rect, Texture2D tex, float rotationDegrees)
+        {
+            if (Math.Abs(rotationDegrees) <= 0.01f)
+            {
+                GUI.DrawTexture(rect, tex, ScaleMode.ScaleToFit, true);
+                return;
+            }
+
+            Matrix4x4 prevMatrix = GUI.matrix;
+            try
+            {
+                GUIUtility.RotateAroundPivot(rotationDegrees, rect.center);
+                GUI.DrawTexture(rect, tex, ScaleMode.ScaleToFit, true);
+            }
+            finally
+            {
+                GUI.matrix = prevMatrix;
             }
         }
 
@@ -1243,11 +1291,10 @@ namespace PaintInMap.Drawing
                     {
                         float size = Math.Max(6f, StampSize * zoomScale);
                         var stamp = Stamps[SelectedStampIndex];
-                        GUI.DrawTexture(
+                        DrawRotatedTexture(
                             new Rect(mouseGui.x - size / 2f, mouseGui.y - size / 2f, size, size),
                             stamp.CharcoalPreviewTexture,
-                            ScaleMode.ScaleToFit,
-                            true);
+                            StampRotation);
                     }
                     break;
                 }

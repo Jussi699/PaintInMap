@@ -12,6 +12,8 @@ namespace PaintInMap.Data
         public float NormY { get; set; }
         /// <summary>Size in canvas pixels</summary>
         public float Size { get; set; } = 20f;
+        /// <summary>Clockwise rotation in degrees [0..360)</summary>
+        public float Rotation { get; set; }
         /// <summary>Optional PNG override if partially erased</summary>
         public string? CustomPngBase64 { get; set; }
     }
