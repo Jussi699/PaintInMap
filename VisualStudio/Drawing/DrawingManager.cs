@@ -153,6 +153,8 @@ namespace PaintInMap.Drawing
 
         private readonly ToolPanel _toolPanel;
         private readonly SaveManager _saveManager;
+        private readonly CustomStampLoader _customStampLoader;
+        private int _customStampCount;
         private readonly List<UndoEntry> _undoStack = new();
         private readonly List<PlacedStamp> _placedStamps = new();
         private readonly List<PlacedTextLabel> _textLabels = new();
@@ -214,6 +216,8 @@ namespace PaintInMap.Drawing
             Stamps = DrawStamps.CreateBuiltInStamps();
             _toolPanel = new ToolPanel(this);
             _saveManager = new SaveManager();
+            _customStampLoader = new CustomStampLoader();
+            SyncCustomFolderStamps();
         }
 
         /// <summary>True when game keyboard shortcuts (Esc/M/Pause) should be blocked while typing a label</summary>
@@ -388,13 +392,38 @@ namespace PaintInMap.Drawing
                 _vanillaIconsLoaded = true;
                 var vanilla = VanillaIconExtractor.ExtractFromMapPanel(panelMap);
                 if (vanilla.Count > 0)
-                    Stamps.InsertRange(0, vanilla);
+                    Stamps.InsertRange(_customStampCount, vanilla);
             }
 
+            SyncCustomFolderStamps();
             SyncSaveAndRegion(panelMap);
 
             if (!wasAlreadyOpen)
                 MelonLogger.Msg($"[PaintInMap] Map opened: region='{_currentRegionKey}', save='{_currentSaveSlot}', mode={Settings.Instance.charcoalMode}, charcoal={HasCharcoal()}");
+        }
+
+        private void SyncCustomFolderStamps()
+        {
+            var reserved = new List<string>(Math.Max(0, Stamps.Count - _customStampCount));
+            for (int i = _customStampCount; i < Stamps.Count; i++)
+                reserved.Add(Stamps[i].Name);
+
+            bool changed = _customStampLoader.RefreshCustomStamps(reserved, out var customStamps);
+            if (!changed && (_customStampCount > 0 || customStamps.Count == 0))
+                return;
+
+            if (_customStampCount > 0)
+                Stamps.RemoveRange(0, _customStampCount);
+
+            if (customStamps.Count > 0)
+                Stamps.InsertRange(0, customStamps);
+
+            _customStampCount = customStamps.Count;
+            if (CurrentTool == DrawingTool.Stamp)
+            {
+                SelectedStampIndex = -1;
+                CurrentTool = DrawingTool.Brush;
+            }
         }
 
         /// <summary>Called when Panel_Map closes</summary>

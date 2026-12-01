@@ -188,6 +188,14 @@ namespace PaintInMap.Drawing
             Apply();
         }
 
+        /// <summary>Draw a single pixel safely (top-down coordinates)</summary>
+        public void SetPixel(int x, int y, Color32 color)
+        {
+            if (x < 0 || x >= Width || y < 0 || y >= Height) return;
+            BlendPixelUnchecked(x, y, color);
+            MarkDirtyRect(x, y, x, y);
+        }
+
         /// <summary>Draw or erase a smooth dot with exact pixel diameter (1 px minimum)</summary>
         public void DrawBrushDot(int cx, int cy, float diameter, Color32 color, bool erase = false, bool singlePassStroke = false)
         {

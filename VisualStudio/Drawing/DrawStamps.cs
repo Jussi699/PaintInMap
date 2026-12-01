@@ -43,6 +43,19 @@ namespace PaintInMap.Drawing
                 Build("Square",   DrawSquare),
                 Build("Question", DrawQuestion),
                 Build("Alert",    DrawExclamation),
+
+                // In-game spray paint symbols
+                Build("Clothing",     DrawClothing),
+                Build("Avoid",        DrawAvoid),
+                Build("Go Here",      DrawGoHere),
+                Build("Hazard",       DrawHazard),
+                Build("Searched",     DrawSearched),
+                Build("Firestarting", DrawFirestarting),
+                Build("First Aid",    DrawFirstAid),
+                Build("Food & Drink", DrawFoodDrink),
+                Build("Hunting",      DrawHunting),
+                Build("Materials",    DrawMaterials),
+                Build("Tools",        DrawTools),
             };
         }
 
@@ -349,6 +362,202 @@ namespace PaintInMap.Drawing
         {
             c.FillRect(cx - 7, cy - 42, 14, 56, col);
             c.DrawCircle(cx, cy + 34, 8, col);
+        }
+
+        private static void DrawPolyline(DrawingCanvas c, (int x, int y)[] pts, int radius, Color32 col, bool closed = false)
+        {
+            for (int i = 0; i < pts.Length - 1; i++)
+                c.DrawLine(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, radius, col);
+
+            if (closed && pts.Length > 2)
+                c.DrawLine(pts[^1].x, pts[^1].y, pts[0].x, pts[0].y, radius, col);
+        }
+
+        private static float DistToSegment(float px, float py, float ax, float ay, float bx, float by)
+        {
+            float dx = bx - ax;
+            float dy = by - ay;
+            float lenSq = dx * dx + dy * dy;
+            float t = lenSq > 0.0001f ? Math.Clamp(((px - ax) * dx + (py - ay) * dy) / lenSq, 0f, 1f) : 0f;
+            float rx = px - (ax + t * dx);
+            float ry = py - (ay + t * dy);
+            return MathF.Sqrt(rx * rx + ry * ry);
+        }
+
+        private static void DrawClothing(DrawingCanvas c, int cx, int cy, int s, Color32 col)
+        {
+            DrawPolyline(c, new[]
+            {
+                (cx - 12, cy - 36),
+                (cx - 38, cy - 36),
+                (cx - 38, cy - 12),
+                (cx - 24, cy - 12),
+                (cx - 28, cy + 38),
+                (cx + 28, cy + 38),
+                (cx + 24, cy - 12),
+                (cx + 38, cy - 12),
+                (cx + 38, cy - 36),
+                (cx + 12, cy - 36),
+                (cx + 6,  cy - 28),
+                (cx - 6,  cy - 28),
+            }, 5, col, closed: true);
+        }
+
+        private static void DrawAvoid(DrawingCanvas c, int cx, int cy, int s, Color32 col)
+        {
+            c.DrawCircleOutline(cx, cy + 16, 24, 7, col);
+            c.DrawLine(cx, cy + 40, cx, cy - 42, 4, col);
+            c.DrawLine(cx, cy - 42, cx - 20, cy - 22, 4, col);
+            c.DrawLine(cx, cy - 42, cx + 20, cy - 22, 4, col);
+        }
+
+        private static void DrawGoHere(DrawingCanvas c, int cx, int cy, int s, Color32 col)
+        {
+            c.DrawLine(cx, cy + 40, cx, cy - 40, 5, col);
+            c.DrawLine(cx, cy - 40, cx - 28, cy - 10, 5, col);
+            c.DrawLine(cx, cy - 40, cx + 28, cy - 10, 5, col);
+        }
+
+        private static void DrawHazard(DrawingCanvas c, int cx, int cy, int s, Color32 col)
+        {
+            // Upper W-wave
+            DrawPolyline(c, new[]
+            {
+                (cx - 36, cy - 30),
+                (cx - 18, cy - 10),
+                (cx,      cy - 26),
+                (cx + 18, cy - 10),
+                (cx + 36, cy - 30)
+            }, 4, col);
+
+            // Lower M-wave
+            DrawPolyline(c, new[]
+            {
+                (cx - 38, cy + 30),
+                (cx - 18, cy + 10),
+                (cx,      cy + 26),
+                (cx + 18, cy + 10),
+                (cx + 38, cy + 30)
+            }, 4, col);
+        }
+
+        private static void DrawSearched(DrawingCanvas c, int cx, int cy, int s, Color32 col)
+        {
+            c.DrawLine(cx - 30, cy - 38, cx + 30, cy + 38, 5, col);
+            c.DrawLine(cx + 30, cy - 38, cx - 30, cy + 38, 5, col);
+        }
+
+        private static void DrawFirestarting(DrawingCanvas c, int cx, int cy, int s, Color32 col)
+        {
+            DrawPolyline(c, new[]
+            {
+                (cx,      cy + 40),
+                (cx + 26, cy + 34),
+                (cx + 34, cy + 14),
+                (cx + 24, cy - 4),
+                (cx + 8,  cy - 18),
+                (cx + 10, cy - 42),
+                (cx - 6,  cy - 28),
+                (cx - 4,  cy - 10),
+                (cx - 18, cy - 2),
+                (cx - 32, cy + 14),
+                (cx - 26, cy + 34)
+            }, 5, col, closed: true);
+        }
+
+        private static void DrawFirstAid(DrawingCanvas c, int cx, int cy, int s, Color32 col)
+        {
+            float ax = cx - 18f, ay = cy + 18f;
+            float bx = cx + 18f, by = cy - 18f;
+            const float outerR = 23f;
+            const float innerR = 14f;
+
+            for (int y = cy - 48; y <= cy + 48; y++)
+            {
+                for (int x = cx - 48; x <= cx + 48; x++)
+                {
+                    float d = DistToSegment(x, y, ax, ay, bx, by);
+                    if (d <= outerR && d >= innerR)
+                        c.SetPixel(x, y, col);
+                }
+            }
+
+            c.DrawLine(cx - 15, cy - 15, cx + 15, cy + 15, 4, col);
+        }
+
+        private static void DrawFoodDrink(DrawingCanvas c, int cx, int cy, int s, Color32 col)
+        {
+            const float rx = 28f;
+            const float ry = 11f;
+            int topY = cy - 26;
+            int botY = cy + 24;
+
+            for (int deg = 0; deg < 360; deg += 2)
+            {
+                float r = deg * Mathf.Deg2Rad;
+                int x = cx + (int) MathF.Round(MathF.Cos(r) * rx);
+                int y = topY + (int) MathF.Round(MathF.Sin(r) * ry);
+                c.DrawCircle(x, y, 4, col);
+            }
+
+            c.DrawLine(cx - (int)rx, topY, cx - (int)rx, botY, 4, col);
+            c.DrawLine(cx + (int)rx, topY, cx + (int)rx, botY, 4, col);
+
+            for (int deg = 0; deg <= 180; deg += 2)
+            {
+                float r = deg * Mathf.Deg2Rad;
+                int x = cx + (int) MathF.Round(MathF.Cos(r) * rx);
+                int y = botY + (int) MathF.Round(MathF.Sin(r) * ry);
+                c.DrawCircle(x, y, 4, col);
+            }
+        }
+
+        private static void DrawHunting(DrawingCanvas c, int cx, int cy, int s, Color32 col)
+        {
+            c.DrawLine(cx - 42, cy, cx - 10, cy, 4, col);
+            DrawPolyline(c, new[]
+            {
+                (cx - 10, cy),
+                (cx + 16, cy - 24),
+                (cx + 42, cy),
+                (cx + 16, cy + 24)
+            }, 4, col, closed: true);
+        }
+
+        private static void DrawMaterials(DrawingCanvas c, int cx, int cy, int s, Color32 col)
+        {
+            DrawPolyline(c, new[]
+            {
+                (cx,      cy - 36),
+                (cx - 38, cy + 32),
+                (cx + 38, cy + 32)
+            }, 5, col, closed: true);
+            c.DrawCircle(cx, cy + 12, 7, col);
+        }
+
+        private static void DrawTools(DrawingCanvas c, int cx, int cy, int s, Color32 col)
+        {
+            // Diagonal handle going up-right into the hammer head wall
+            c.DrawLine(cx - 34, cy + 34, cx, cy, 5, col);
+
+            // Hollow mallet head rotated 45 degrees centered around (cx + 12, cy - 12)
+            float hx = cx + 12f;
+            float hy = cy - 12f;
+            const float invSqrt2 = 0.70710678f;
+
+            for (int y = cy - 48; y <= cy + 48; y++)
+            {
+                for (int x = cx - 48; x <= cx + 48; x++)
+                {
+                    float dx = x - hx;
+                    float dy = y - hy;
+                    // u along top-left <-> bottom-right, v along handle axis
+                    float u = MathF.Abs((dx + dy) * invSqrt2);
+                    float v = MathF.Abs((dx - dy) * invSqrt2);
+                    if (u <= 28f && v <= 16f && !(u <= 17f && v <= 6f))
+                        c.SetPixel(x, y, col);
+                }
+            }
         }
     }
 }

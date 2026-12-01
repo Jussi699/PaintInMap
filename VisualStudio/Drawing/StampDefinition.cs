@@ -27,15 +27,24 @@ namespace PaintInMap.Drawing
         /// <summary>Semi-transparent charcoal texture for cursor preview</summary>
         public Texture2D CharcoalPreviewTexture { get; }
 
-        /// <summary>Create a stamp from a top-down mask bitmap, auto-trimming excess transparent margins</summary>
-        public StampDefinition(string name, Color32[] topDownMask, int width, int height)
+        /// <summary>Create a stamp from a top-down mask or RGBA bitmap, auto-trimming excess transparent margins</summary>
+        public StampDefinition(
+            string name,
+            Color32[] topDownMask,
+            int width,
+            int height,
+            bool preserveOriginalColors = false)
         {
             Name = name;
             (Bitmap, BitmapWidth, BitmapHeight) = TrimToSquare(topDownMask, width, height, padding: 2);
 
-            PreviewTexture = CreateTintedTexture(Bitmap, BitmapWidth, BitmapHeight, new Color32(232, 224, 206, 255), mipBias: -0.5f);
-            CharcoalTexture = CreateTintedTexture(Bitmap, BitmapWidth, BitmapHeight, new Color32(28, 27, 25, 245), mipBias: -0.7f);
-            CharcoalPreviewTexture = CreateTintedTexture(Bitmap, BitmapWidth, BitmapHeight, new Color32(28, 27, 25, 175), mipBias: -0.6f);
+            Color32 previewTint = preserveOriginalColors ? new Color32(255, 255, 255, 255) : new Color32(232, 224, 206, 255);
+            Color32 mapTint = preserveOriginalColors ? new Color32(255, 255, 255, 255) : new Color32(28, 27, 25, 245);
+            Color32 cursorTint = preserveOriginalColors ? new Color32(255, 255, 255, 180) : new Color32(28, 27, 25, 175);
+
+            PreviewTexture = CreateTintedTexture(Bitmap, BitmapWidth, BitmapHeight, previewTint, mipBias: -0.5f);
+            CharcoalTexture = CreateTintedTexture(Bitmap, BitmapWidth, BitmapHeight, mapTint, mipBias: -0.7f);
+            CharcoalPreviewTexture = CreateTintedTexture(Bitmap, BitmapWidth, BitmapHeight, cursorTint, mipBias: -0.6f);
         }
 
         private static (Color32[] pixels, int w, int h) TrimToSquare(Color32[] src, int srcW, int srcH, int padding)
