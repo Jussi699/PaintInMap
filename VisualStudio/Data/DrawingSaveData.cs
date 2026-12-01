@@ -44,6 +44,9 @@ namespace PaintInMap.Data
         /// <summary>PNG-encoded freehand canvas data as Base64 string</summary>
         public string CanvasDataBase64 { get; set; } = "";
 
+        /// <summary>PNG-encoded translucent highlighter layer data as Base64 string</summary>
+        public string HighlightDataBase64 { get; set; } = "";
+
         /// <summary>Canvas width</summary>
         public int Width { get; set; } = 2560;
 

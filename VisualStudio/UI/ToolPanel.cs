@@ -10,8 +10,9 @@ namespace PaintInMap.UI
 
         private const float PanelWidth = 196f;
         private const float Padding = 10f;
-        private const float ToolBtnHeight = 25f;
+        private const float ToolBtnHeight = 24f;
         private const float ToolBtnGap = 4f;
+        private const float HighlightSwatchesRowHeight = 24f;
         private const float TileSize = 50f;
         private const float TileGap = 6f;
         private const int GridCols = 3;
@@ -29,9 +30,12 @@ namespace PaintInMap.UI
         private bool _stylesInitialized;
 
         private Texture2D? _penIconTex;
+        private Texture2D? _markerIconTex;
         private Texture2D? _eraserIconTex;
         private Texture2D? _textIconTex;
         private Texture2D? _caretTex;
+        private Texture2D? _swatchBorderTex;
+        private Texture2D[]? _swatchTextures;
 
         private GUIStyle? _panelStyle;
         private GUIStyle? _headerStyle;
@@ -90,7 +94,7 @@ namespace PaintInMap.UI
         }
 
         /// <summary>Draw the small status badge at bottom-left while the map is open</summary>
-        public void DrawStatusBadge(bool isDrawingMode, bool requiresCharcoal, bool hasCharcoal, string hotkeyText)
+        public void DrawStatusBadge(bool isDrawingMode, string statusText)
         {
             EnsureInitialized();
 
@@ -101,14 +105,6 @@ namespace PaintInMap.UI
             _badgeRect = new Rect(bx, by, badgeW, badgeH);
 
             GUI.Box(_badgeRect, string.Empty, _panelStyle!);
-
-            string statusText = isDrawingMode
-                ? $"Drawing: ON ({hotkeyText})"
-                : !requiresCharcoal
-                    ? $"Paint: [{hotkeyText}] | Free Draw"
-                    : hasCharcoal
-                        ? $"Paint: [{hotkeyText}] | Charcoal: OK"
-                        : $"Paint: [{hotkeyText}] | No Charcoal";
 
             float btnW = 84f;
             GUI.Label(
@@ -183,14 +179,17 @@ namespace PaintInMap.UI
             // 2. Slider ABOVE the Pen/Eraser buttons
             y = DrawActiveToolSlider(x, y, w);
 
-            // 3. Pen, Eraser & Text buttons stacked vertically above the 3x3 icon square
-            DrawToolButton(new Rect(x, y, w, ToolBtnHeight), " Pen", _penIconTex, DrawingTool.Brush, cancelTextEdit: true);
+            // 3. Pen, Marker, Eraser & Text buttons stacked vertically above the 3x3 icon square
+            DrawToolButton(new Rect(x, y, w, ToolBtnHeight), " Pen", _penIconTex, DrawingTool.Brush);
             y += ToolBtnHeight + ToolBtnGap;
 
-            DrawToolButton(new Rect(x, y, w, ToolBtnHeight), " Eraser", _eraserIconTex, DrawingTool.Eraser, cancelTextEdit: true);
+            DrawToolButton(new Rect(x, y, w, ToolBtnHeight), " Marker", _markerIconTex, DrawingTool.Highlight);
             y += ToolBtnHeight + ToolBtnGap;
 
-            DrawToolButton(new Rect(x, y, w, ToolBtnHeight), " Text", _textIconTex, DrawingTool.Text, cancelTextEdit: false);
+            DrawToolButton(new Rect(x, y, w, ToolBtnHeight), " Eraser", _eraserIconTex, DrawingTool.Eraser);
+            y += ToolBtnHeight + ToolBtnGap;
+
+            DrawToolButton(new Rect(x, y, w, ToolBtnHeight), " Text", _textIconTex, DrawingTool.Text);
             y += ToolBtnHeight + 8f;
 
             // 4. 3x3 square stamp grid
@@ -512,16 +511,11 @@ namespace PaintInMap.UI
             return Math.Max(0f, withMarker - markerOnly);
         }
 
-        private void DrawToolButton(Rect rect, string label, Texture2D? icon, DrawingTool tool, bool cancelTextEdit)
+        private void DrawToolButton(Rect rect, string label, Texture2D? icon, DrawingTool tool)
         {
             bool active = _manager.CurrentTool == tool;
             if (GUI.Button(rect, new GUIContent(label, icon, string.Empty), active ? _toolBtnActiveStyle! : _toolBtnStyle!))
-            {
-                if (cancelTextEdit)
-                    _manager.CancelTextEdit();
-                _manager.CurrentTool = tool;
-                _manager.SelectedStampIndex = -1;
-            }
+                _manager.SelectTool(tool);
         }
 
         private float DrawActiveToolSlider(float x, float y, float w)
@@ -539,6 +533,14 @@ namespace PaintInMap.UI
                     y += 18f;
                     _manager.BrushSize = Mathf.Round(GUI.HorizontalSlider(new Rect(x, y, w, 16f), _manager.BrushSize, 1f, 15f));
                     return y + 22f;
+
+                case DrawingTool.Highlight:
+                    GUI.Label(new Rect(x, y, w, 18f), $"Marker Size: {(int)_manager.HighlightSize}", _labelStyle!);
+                    y += 18f;
+                    _manager.HighlightSize = Mathf.Round(GUI.HorizontalSlider(new Rect(x, y, w, 16f), _manager.HighlightSize, DrawingManager.MinHighlightSize, DrawingManager.MaxHighlightSize));
+                    y += 22f;
+                    DrawHighlightColorSwatches(x, y, w);
+                    return y + HighlightSwatchesRowHeight;
 
                 case DrawingTool.Stamp:
                     GUI.Label(new Rect(x, y, w - 28f, 18f), $"Icon: {(int)_manager.StampSize} | {(int)_manager.StampRotation}°", _labelStyle!);
@@ -591,11 +593,7 @@ namespace PaintInMap.UI
                     bool isSelected = _manager.CurrentTool == DrawingTool.Stamp && _manager.SelectedStampIndex == idx;
 
                     if (GUI.Button(tileRect, string.Empty, isSelected ? _tileActiveStyle! : _tileStyle!))
-                    {
-                        _manager.CancelTextEdit();
-                        _manager.SelectedStampIndex = idx;
-                        _manager.CurrentTool = DrawingTool.Stamp;
-                    }
+                        _manager.SelectTool(DrawingTool.Stamp, idx);
 
                     Rect iconRect = new(tx + 7f, ty + 7f, TileSize - 14f, TileSize - 14f);
                     GUI.DrawTexture(iconRect, stamp.PreviewTexture, ScaleMode.ScaleToFit, true);
@@ -608,12 +606,38 @@ namespace PaintInMap.UI
             return hoveredName;
         }
 
+        private void DrawHighlightColorSwatches(float x, float y, float w)
+        {
+            if (_swatchTextures == null || _swatchTextures.Length == 0) return;
+
+            int count = _swatchTextures.Length;
+            const float gap = 4f;
+            float swatchW = (w - gap * (count - 1)) / count;
+            const float swatchH = 18f;
+
+            for (int i = 0; i < count; i++)
+            {
+                Rect rect = new(x + i * (swatchW + gap), y, swatchW, swatchH);
+                bool selected = _manager.SelectedHighlightColorIndex == i;
+
+                if (selected)
+                    GUI.DrawTexture(new Rect(rect.x - 1.5f, rect.y - 1.5f, rect.width + 3f, rect.height + 3f), _swatchBorderTex!);
+
+                if (GUI.Button(rect, string.Empty, _smallBtnStyle!))
+                    _manager.SelectedHighlightColorIndex = i;
+
+                GUI.DrawTexture(new Rect(rect.x + 2f, rect.y + 2f, rect.width - 4f, rect.height - 4f), _swatchTextures[i], ScaleMode.StretchToFill, true);
+            }
+        }
+
         private float CalculatePanelHeight()
         {
             float h = Padding;
             h += 24f; // Header
             h += 40f; // Slider row
-            h += ToolBtnHeight * 3f + ToolBtnGap * 2f + 8f; // Stacked Pen, Eraser, Text buttons
+            if (_manager.CurrentTool == DrawingTool.Highlight)
+                h += HighlightSwatchesRowHeight;
+            h += ToolBtnHeight * 4f + ToolBtnGap * 3f + 8f; // Stacked Pen, Marker, Eraser, Text buttons
             h += GridRows * TileSize + (GridRows - 1) * TileGap + 6f; // 3x3 square
             h += 30f; // Pagination
             h += 24f; // Undo & Clear
@@ -632,9 +656,20 @@ namespace PaintInMap.UI
             _bgDanger = MakeSolidTex(new Color32(120, 42, 42, 230));
 
             _penIconTex = CreatePenButtonIcon();
+            _markerIconTex = CreateMarkerButtonIcon();
             _eraserIconTex = CreateEraserButtonIcon();
             _textIconTex = CreateTextButtonIcon();
             _caretTex = MakeSolidTex(new Color32(235, 228, 210, 245));
+            _swatchBorderTex = MakeSolidTex(new Color32(240, 226, 178, 255));
+
+            var palette = DrawingManager.HighlightPalette;
+            _swatchTextures = new Texture2D[palette.Length];
+            for (int i = 0; i < palette.Length; i++)
+            {
+                Color32 c = palette[i];
+                // Show vivid swatch in UI even though strokes draw semi-transparent on map
+                _swatchTextures[i] = MakeSolidTex(new Color32(c.r, c.g, c.b, 225));
+            }
 
             _panelStyle = new GUIStyle(GUI.skin.box)
             {
@@ -788,6 +823,15 @@ namespace PaintInMap.UI
             {
                 c.DrawLine(3, 15, 14, 4, 1, light);
                 c.DrawLine(2, 16, 5, 15, 1, light);
+            });
+        }
+
+        private static Texture2D CreateMarkerButtonIcon()
+        {
+            return CreateToolButtonIcon((c, light) =>
+            {
+                c.DrawLine(4, 13, 13, 4, 3, light);
+                c.DrawLine(2, 15, 5, 15, 2, light);
             });
         }
 

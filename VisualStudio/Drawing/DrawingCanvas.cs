@@ -35,9 +35,12 @@ namespace PaintInMap.Drawing
     /// </summary>
     public class DrawingCanvas
     {
+        private readonly FilterMode _filterMode;
         private Texture2D _texture;
         private Color32[] _pixels;
         private Color32[]? _strokeCaptureBuffer;
+        private uint[]? _strokeMask;
+        private uint _strokeToken;
 
         private bool _dirty;
         private bool _fullDirty;
@@ -62,20 +65,21 @@ namespace PaintInMap.Drawing
         public Texture2D Texture => _texture;
 
         /// <summary>Create a new transparent canvas</summary>
-        public DrawingCanvas(int width, int height)
+        public DrawingCanvas(int width, int height, FilterMode filterMode = FilterMode.Point)
         {
             Width = width;
             Height = height;
-            _texture = CreateCanvasTexture(width, height);
+            _filterMode = filterMode;
+            _texture = CreateCanvasTexture(width, height, filterMode);
             _pixels = new Color32[width * height];
             Clear();
         }
 
-        private static Texture2D CreateCanvasTexture(int width, int height)
+        private static Texture2D CreateCanvasTexture(int width, int height, FilterMode filterMode)
         {
             var tex = new Texture2D(width, height, TextureFormat.RGBA32, false)
             {
-                filterMode = FilterMode.Point,
+                filterMode = filterMode,
                 wrapMode = TextureWrapMode.Clamp,
                 hideFlags = HideFlags.DontUnloadUnusedAsset
             };
@@ -97,10 +101,20 @@ namespace PaintInMap.Drawing
         /// Snapshot current pixel buffer into a reusable buffer before starting a stroke or stamp.
         /// Takes under 1 ms with zero allocations after the first call.
         /// </summary>
-        public void BeginUndoCapture()
+        public void BeginUndoCapture(bool enableSinglePassMask = false)
         {
             _strokeCaptureBuffer ??= new Color32[_pixels.Length];
             Array.Copy(_pixels, _strokeCaptureBuffer, _pixels.Length);
+            if (enableSinglePassMask)
+            {
+                _strokeMask ??= new uint[_pixels.Length];
+                _strokeToken++;
+                if (_strokeToken == 0)
+                {
+                    Array.Clear(_strokeMask, 0, _strokeMask.Length);
+                    _strokeToken = 1;
+                }
+            }
             _capturingStroke = true;
             _strokeMinX = Width;
             _strokeMinY = Height;
@@ -175,14 +189,13 @@ namespace PaintInMap.Drawing
         }
 
         /// <summary>Draw or erase a smooth dot with exact pixel diameter (1 px minimum)</summary>
-        public void DrawBrushDot(int cx, int cy, float diameter, Color32 color, bool erase = false)
+        public void DrawBrushDot(int cx, int cy, float diameter, Color32 color, bool erase = false, bool singlePassStroke = false)
         {
             if (diameter <= 1.25f)
             {
                 if (cx >= 0 && cx < Width && cy >= 0 && cy < Height)
                 {
-                    if (erase) ErasePixelUnchecked(cx, cy);
-                    else BlendPixelUnchecked(cx, cy, color);
+                    PaintOrEraseUnchecked(cx, cy, color, erase, singlePassStroke);
                     MarkDirtyRect(cx, cy, cx, cy);
                 }
                 return;
@@ -198,8 +211,7 @@ namespace PaintInMap.Drawing
                     {
                         int px = cx + dx;
                         if (px < 0 || px >= Width) continue;
-                        if (erase) ErasePixelUnchecked(px, py);
-                        else BlendPixelUnchecked(px, py, color);
+                        PaintOrEraseUnchecked(px, py, color, erase, singlePassStroke);
                     }
                 }
                 MarkDirtyRect(cx, cy, cx + 1, cy + 1);
@@ -222,10 +234,7 @@ namespace PaintInMap.Drawing
                     int px = cx + dx;
                     if (px < 0 || px >= Width) continue;
 
-                    if (erase)
-                        ErasePixelUnchecked(px, py);
-                    else
-                        BlendPixelUnchecked(px, py, color);
+                    PaintOrEraseUnchecked(px, py, color, erase, singlePassStroke);
                 }
             }
 
@@ -233,7 +242,7 @@ namespace PaintInMap.Drawing
         }
 
         /// <summary>Draw or erase a smooth line between two points using exact pixel diameter</summary>
-        public void DrawBrushLine(int x0, int y0, int x1, int y1, float diameter, Color32 color, bool erase = false)
+        public void DrawBrushLine(int x0, int y0, int x1, int y1, float diameter, Color32 color, bool erase = false, bool singlePassStroke = false)
         {
             int dx = Math.Abs(x1 - x0);
             int dy = Math.Abs(y1 - y0);
@@ -241,7 +250,7 @@ namespace PaintInMap.Drawing
 
             if (steps == 0)
             {
-                DrawBrushDot(x0, y0, diameter, color, erase);
+                DrawBrushDot(x0, y0, diameter, color, erase, singlePassStroke);
                 return;
             }
 
@@ -252,7 +261,7 @@ namespace PaintInMap.Drawing
             {
                 int px = x0 + (int)MathF.Round(stepX * i);
                 int py = y0 + (int)MathF.Round(stepY * i);
-                DrawBrushDot(px, py, diameter, color, erase);
+                DrawBrushDot(px, py, diameter, color, erase, singlePassStroke);
             }
         }
 
@@ -502,11 +511,11 @@ namespace PaintInMap.Drawing
         public void LoadFromPNG(byte[] pngData)
         {
             if (_texture == null)
-                _texture = CreateCanvasTexture(Width, Height);
+                _texture = CreateCanvasTexture(Width, Height, _filterMode);
 
             if (ImageConversion.LoadImage(_texture, pngData))
             {
-                _texture.filterMode = FilterMode.Point;
+                _texture.filterMode = _filterMode;
                 _texture.wrapMode = TextureWrapMode.Clamp;
                 _texture.hideFlags = HideFlags.DontUnloadUnusedAsset;
 
@@ -521,7 +530,7 @@ namespace PaintInMap.Drawing
                     var src = _texture.GetPixels32();
                     int sw = _texture.width;
                     int sh = _texture.height;
-                    _texture = CreateCanvasTexture(Width, Height);
+                    _texture = CreateCanvasTexture(Width, Height, _filterMode);
                     Array.Clear(_pixels, 0, _pixels.Length);
                     for (int y = 0; y < Height; y++)
                     {
@@ -584,6 +593,25 @@ namespace PaintInMap.Drawing
                 if (maxX > _strokeMaxX) _strokeMaxX = maxX;
                 if (maxY > _strokeMaxY) _strokeMaxY = maxY;
             }
+        }
+
+        private void PaintOrEraseUnchecked(int x, int y, Color32 color, bool erase, bool singlePassStroke)
+        {
+            if (erase)
+            {
+                ErasePixelUnchecked(x, y);
+                return;
+            }
+
+            if (singlePassStroke && _strokeMask != null)
+            {
+                int idx = (Height - 1 - y) * Width + x;
+                if (_strokeMask[idx] == _strokeToken)
+                    return;
+                _strokeMask[idx] = _strokeToken;
+            }
+
+            BlendPixelUnchecked(x, y, color);
         }
 
         private void BlendPixelSafe(int x, int y, Color32 color)

@@ -18,9 +18,14 @@ namespace PaintInMap
         [Section("Gameplay")]
 
         [Name("Charcoal Requirement")]
-        [Description("Realistic: requires charcoal in your inventory to draw. Simplified: allows drawing freely without charcoal.")]
+        [Description("Realistic: requires charcoal in your inventory to draw with Pen/Stamps/Text. Simplified: draw freely without charcoal.")]
         [Choice("Realistic", "Simplified")]
         public CharcoalMode charcoalMode = CharcoalMode.Realistic;
+
+        [Name("Marker Requirement")]
+        [Description("Realistic: requires a spray paint can in your inventory to use Marker. Simplified: use Marker freely without spray paint.")]
+        [Choice("Realistic", "Simplified")]
+        public CharcoalMode markerMode = CharcoalMode.Realistic;
 
         [Section("Hotkey")]
 
@@ -59,6 +64,13 @@ namespace PaintInMap
         [Description("Default font size for map text labels (in canvas pixels, 2-80).")]
         [Slider(2f, 80f, 79)]
         public float defaultTextSize = 16f;
+
+        [Section("Highlighter")]
+
+        [Name("Default Marker Size")]
+        [Description("Default highlighter marker diameter for shading map areas (in canvas pixels, 12-120).")]
+        [Slider(12f, 120f, 109)]
+        public float defaultHighlightSize = 36f;
 
 #pragma warning restore CS1591
 

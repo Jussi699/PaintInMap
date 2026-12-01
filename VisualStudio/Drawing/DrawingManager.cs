@@ -9,6 +9,8 @@ namespace PaintInMap.Drawing
         Brush,
         /// <summary>Paint-style eraser</summary>
         Eraser,
+        /// <summary>Translucent zone highlighter marker</summary>
+        Highlight,
         /// <summary>Icon stamp placement</summary>
         Stamp,
         /// <summary>Text annotation placement</summary>
@@ -18,12 +20,18 @@ namespace PaintInMap.Drawing
     internal sealed class UndoEntry
     {
         public UndoPatch? CanvasPatch { get; }
+        public UndoPatch? HighlightPatch { get; }
         public List<PlacedStamp>? StampsBefore { get; }
         public List<PlacedTextLabel>? LabelsBefore { get; }
 
-        public UndoEntry(UndoPatch? canvasPatch, List<PlacedStamp>? stampsBefore, List<PlacedTextLabel>? labelsBefore = null)
+        public UndoEntry(
+            UndoPatch? canvasPatch,
+            List<PlacedStamp>? stampsBefore,
+            List<PlacedTextLabel>? labelsBefore = null,
+            UndoPatch? highlightPatch = null)
         {
             CanvasPatch = canvasPatch;
+            HighlightPatch = highlightPatch;
             StampsBefore = stampsBefore;
             LabelsBefore = labelsBefore;
         }
@@ -37,11 +45,19 @@ namespace PaintInMap.Drawing
     public class DrawingManager
     {
         private const int CanvasResolution = 2560;
+        private const int HighlightResolution = 1280;
+        private const float HighlightScale = (float)HighlightResolution / CanvasResolution;
         private const float MapLocalHalfExtent = 1200f;
         private const int MaxUndoSteps = 20;
         private const float WarningDuration = 3f;
         private const float HotkeyCooldownSeconds = 0.2f;
         private const float BaseTextFontSize = 48f;
+
+        /// <summary>Minimum allowed highlighter diameter in reference canvas pixels</summary>
+        public const float MinHighlightSize = 12f;
+
+        /// <summary>Maximum allowed highlighter diameter in reference canvas pixels</summary>
+        public const float MaxHighlightSize = 120f;
 
         /// <summary>Minimum allowed text label font size in canvas pixels</summary>
         public const float MinTextSize = 2f;
@@ -51,6 +67,16 @@ namespace PaintInMap.Drawing
 
         /// <summary>Maximum allowed character length for a map label</summary>
         public const int MaxTextLabelLength = 80;
+
+        /// <summary>Preset translucent marker colors for shading map areas (danger, explore, looted, water, shade)</summary>
+        public static readonly Color32[] HighlightPalette =
+        {
+            new(196, 54, 46, 85),
+            new(214, 168, 46, 85),
+            new(62, 152, 82, 85),
+            new(64, 132, 198, 85),
+            new(28, 27, 25, 80)
+        };
 
         /// <summary>Charcoal color matching TLD map markings</summary>
         private static readonly Color32 CharcoalColor = new(30, 29, 27, 245);
@@ -69,6 +95,15 @@ namespace PaintInMap.Drawing
 
         /// <summary>Current pen diameter in canvas pixels</summary>
         public float BrushSize { get; set; }
+
+        /// <summary>Current highlighter marker diameter in reference canvas pixels</summary>
+        public float HighlightSize { get; set; }
+
+        /// <summary>Active preset index into HighlightPalette</summary>
+        public int SelectedHighlightColorIndex { get; set; }
+
+        /// <summary>Currently active translucent marker color</summary>
+        public Color32 ActiveHighlightColor => HighlightPalette[Math.Clamp(SelectedHighlightColorIndex, 0, HighlightPalette.Length - 1)];
 
         /// <summary>Current stamp size in canvas pixels</summary>
         public float StampSize { get; set; }
@@ -100,8 +135,16 @@ namespace PaintInMap.Drawing
         /// <summary>Whether undo history has entries</summary>
         public bool CanUndo => _undoStack.Count > 0;
 
-        /// <summary>Whether the active map currently has any strokes, stamps, or text labels to clear</summary>
-        public bool CanClear => _canvas != null && (!_canvas.IsEmpty() || _placedStamps.Count > 0 || _textLabels.Count > 0);
+        /// <summary>True when charcoal tools (Pen, Stamps, Text) are permitted</summary>
+        public bool CanUseCharcoalTools => !RequiresCharcoal() || HasCharcoal();
+
+        /// <summary>True when Marker tool is permitted (Simplified marker or non-ruined spray paint in inventory)</summary>
+        public bool CanUseMarkerTool => !RequiresSprayPaint() || HasSprayPaint();
+
+        /// <summary>Whether the active map currently has any strokes, highlights, stamps, or text labels to clear</summary>
+        public bool CanClear =>
+            _canvas != null &&
+            (!_canvas.IsEmpty() || (_highlightCanvas != null && !_highlightCanvas.IsEmpty()) || _placedStamps.Count > 0 || _textLabels.Count > 0);
 
         /// <summary>Current active canvas</summary>
         public DrawingCanvas? Canvas => _canvas;
@@ -130,22 +173,27 @@ namespace PaintInMap.Drawing
 
         private Panel_Map? _panelMap;
         private DrawingCanvas? _canvas;
+        private DrawingCanvas? _highlightCanvas;
         private bool _isMapOpen;
         private bool _vanillaIconsLoaded;
         private bool _hasUnsavedChanges;
         private string _currentSaveSlot = "default";
         private string _currentRegionKey = "";
 
-        private bool _showNoCharcoalWarning;
+        private bool _showWarning;
+        private string _warningMessage = "";
         private float _warningTimer;
         private float _lastToggleRealtime = -10f;
 
         private Vector2 _lastCanvasPos;
         private bool _wasDrawingStroke;
+        private bool _wasHighlightStroke;
         private Rect _lastMapGuiRect;
 
         private Texture2D? _penCursorTex;
         private Texture2D? _whitePixelTex;
+        private Texture2D? _circleCursorTex;
+        private Texture2D? _circleRingTex;
         private GUIStyle? _mapTextStyle;
         private GUIStyle? _mapTextOutlineStyle;
 
@@ -154,6 +202,7 @@ namespace PaintInMap.Drawing
         {
             EraserSize = Math.Clamp(Settings.Instance.defaultEraserSize, 1f, 50f);
             BrushSize = Math.Clamp(Settings.Instance.defaultBrushSize, 1f, 15f);
+            HighlightSize = Math.Clamp(Settings.Instance.defaultHighlightSize, MinHighlightSize, MaxHighlightSize);
             StampSize = Math.Clamp(Settings.Instance.defaultStampSize, 10f, 64f);
             TextSize = Math.Clamp(Settings.Instance.defaultTextSize, MinTextSize, MaxTextSize);
 
@@ -172,6 +221,29 @@ namespace PaintInMap.Drawing
         public bool IsPointerOverModUI()
         {
             return _isMapOpen && (_toolPanel.IsMouseOverAnyUI() || _mouseCapturedByUI || GUIUtility.hotControl != 0);
+        }
+
+        /// <summary>Select a drawing tool (or stamp), validating required inventory items</summary>
+        public bool SelectTool(DrawingTool tool, int stampIndex = -1)
+        {
+            if (tool == DrawingTool.Highlight && !CanUseMarkerTool)
+            {
+                ShowWarning("Spray paint can is required for Marker!");
+                return false;
+            }
+
+            if ((tool == DrawingTool.Brush || tool == DrawingTool.Stamp || tool == DrawingTool.Text) && !CanUseCharcoalTools)
+            {
+                ShowWarning("Charcoal is required for this tool!");
+                return false;
+            }
+
+            if (tool != DrawingTool.Text)
+                CancelTextEdit();
+
+            CurrentTool = tool;
+            SelectedStampIndex = tool == DrawingTool.Stamp ? stampIndex : -1;
+            return true;
         }
 
         /// <summary>Adjust the font size of the active inline text edit</summary>
@@ -352,11 +424,11 @@ namespace PaintInMap.Drawing
             {
                 UpdateMapOpenState();
 
-                if (_showNoCharcoalWarning)
+                if (_showWarning)
                 {
                     _warningTimer -= Time.unscaledDeltaTime;
-                    if (_warningTimer <= 0f || !RequiresCharcoal())
-                        _showNoCharcoalWarning = false;
+                    if (_warningTimer <= 0f)
+                        _showWarning = false;
                 }
 
                 if (!_isMapOpen || _panelMap == null)
@@ -412,16 +484,17 @@ namespace PaintInMap.Drawing
             if (_canvas != null)
             {
                 _lastMapGuiRect = GetMapCanvasGuiRect(_panelMap);
+                _highlightCanvas?.Render(_lastMapGuiRect);
                 _canvas.Render(_lastMapGuiRect);
                 RenderPlacedStamps(_lastMapGuiRect);
                 RenderTextLabels(_lastMapGuiRect);
             }
 
-            if (_showNoCharcoalWarning)
-                DrawNoCharcoalWarning();
+            if (_showWarning)
+                DrawWarningBanner();
 
             // Render UI first so IMGUI buttons and sliders consume their MouseDown/MouseDrag events
-            _toolPanel.DrawStatusBadge(IsDrawingMode, RequiresCharcoal(), HasCharcoal(), FormatHotkeyText());
+            _toolPanel.DrawStatusBadge(IsDrawingMode, FormatStatusBadgeText());
 
             if (!IsDrawingMode || _canvas == null)
                 return;
@@ -442,29 +515,31 @@ namespace PaintInMap.Drawing
             DrawCursor(_lastMapGuiRect);
         }
 
-        /// <summary>Save the active drawing canvas, placed stamps, and text labels to disk if modified</summary>
+        /// <summary>Save the active drawing canvas, highlight layer, placed stamps, and text labels to disk if modified</summary>
         public void SaveCurrentDrawing()
         {
-            if (_hasUnsavedChanges && _canvas != null && !string.IsNullOrEmpty(_currentRegionKey))
+            if (_hasUnsavedChanges && _canvas != null && _highlightCanvas != null && !string.IsNullOrEmpty(_currentRegionKey))
             {
-                _saveManager.SaveDrawing(_currentSaveSlot, _currentRegionKey, _canvas, _placedStamps, _textLabels);
+                _saveManager.SaveDrawing(_currentSaveSlot, _currentRegionKey, _canvas, _highlightCanvas, _placedStamps, _textLabels);
                 _hasUnsavedChanges = false;
             }
         }
 
-        /// <summary>Clear the active canvas, stamps, and text labels (with instant undo)</summary>
+        /// <summary>Clear the active canvas, highlight layer, stamps, and text labels (with instant undo)</summary>
         public void ClearCanvas()
         {
             if (_canvas == null) return;
             CancelTextEdit();
-            if (_canvas.IsEmpty() && _placedStamps.Count == 0 && _textLabels.Count == 0) return;
+            if (!CanClear) return;
 
             var patch = _canvas.CaptureClearUndoPatch();
+            var hlPatch = _highlightCanvas?.CaptureClearUndoPatch();
             var stampsCopy = _placedStamps.Count > 0 ? CloneStampList(_placedStamps) : null;
             var labelsCopy = _textLabels.Count > 0 ? CloneTextLabelList(_textLabels) : null;
-            PushUndoEntry(new UndoEntry(patch, stampsCopy, labelsCopy));
+            PushUndoEntry(new UndoEntry(patch, stampsCopy, labelsCopy, hlPatch));
 
             _canvas.Clear();
+            _highlightCanvas?.Clear();
             ClearPlacedStamps();
             _textLabels.Clear();
             _hasUnsavedChanges = true;
@@ -485,6 +560,9 @@ namespace PaintInMap.Drawing
 
             if (entry.CanvasPatch != null)
                 _canvas.ApplyUndoPatch(entry.CanvasPatch);
+
+            if (entry.HighlightPatch != null)
+                _highlightCanvas?.ApplyUndoPatch(entry.HighlightPatch);
 
             if (entry.StampsBefore != null)
             {
@@ -588,6 +666,11 @@ namespace PaintInMap.Drawing
                     ev.Use();
                     break;
 
+                case DrawingTool.Highlight:
+                    HandleHighlightEvent(ev.type, canvasX, canvasY);
+                    ev.Use();
+                    break;
+
                 case DrawingTool.Stamp:
                     if (_wasDrawingStroke)
                         FinishActiveStroke();
@@ -618,23 +701,33 @@ namespace PaintInMap.Drawing
         private void HandleFreehandEvent(EventType eventType, int x, int y, bool erase)
         {
             if (_canvas == null) return;
+            if (!erase && !CanUseCharcoalTools)
+            {
+                ShowWarning("Charcoal is required for this tool!");
+                return;
+            }
 
             float diameter = Math.Max(1f, erase ? EraserSize : BrushSize);
 
-            if (eventType == EventType.MouseDown || !_wasDrawingStroke)
+            if (eventType == EventType.MouseDown || !_wasDrawingStroke || _wasHighlightStroke)
             {
                 if (_wasDrawingStroke)
                     FinishActiveStroke();
 
                 _canvas.BeginUndoCapture();
+                if (erase)
+                    _highlightCanvas?.BeginUndoCapture();
+
                 _strokeStampsBefore = erase && _placedStamps.Count > 0 ? CloneStampList(_placedStamps) : null;
                 _strokeLabelsBefore = erase && _textLabels.Count > 0 ? CloneTextLabelList(_textLabels) : null;
                 _canvas.DrawBrushDot(x, y, diameter, CharcoalColor, erase);
                 if (erase)
                 {
+                    DrawHighlightBrushStep(x, y, x, y, diameter, isLine: false, erase: true);
                     EraseStampsAlongLine(x, y, x, y, diameter * 0.5f);
                     EraseTextLabelsAlongLine(x, y, x, y, diameter * 0.5f);
                 }
+                _wasHighlightStroke = false;
                 _wasDrawingStroke = true;
             }
             else if (eventType == EventType.MouseDrag)
@@ -642,17 +735,77 @@ namespace PaintInMap.Drawing
                 _canvas.DrawBrushLine((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter, CharcoalColor, erase);
                 if (erase)
                 {
+                    DrawHighlightBrushStep((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter, isLine: true, erase: true);
                     EraseStampsAlongLine((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter * 0.5f);
                     EraseTextLabelsAlongLine((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter * 0.5f);
                 }
             }
 
             _canvas.Apply();
+            if (erase)
+                _highlightCanvas?.Apply();
             _hasUnsavedChanges = true;
+        }
+
+        private void HandleHighlightEvent(EventType eventType, int x, int y)
+        {
+            if (_highlightCanvas == null) return;
+            if (!CanUseMarkerTool)
+            {
+                if (_wasDrawingStroke)
+                    FinishActiveStroke();
+                ShowWarning("Spray paint can is required for Marker!");
+                return;
+            }
+
+            float diameter = Math.Clamp(HighlightSize, MinHighlightSize, MaxHighlightSize);
+            if (eventType == EventType.MouseDown || !_wasDrawingStroke || !_wasHighlightStroke)
+            {
+                if (_wasDrawingStroke)
+                    FinishActiveStroke();
+
+                _highlightCanvas.BeginUndoCapture(enableSinglePassMask: true);
+                DrawHighlightBrushStep(x, y, x, y, diameter, isLine: false, erase: false);
+                _wasHighlightStroke = true;
+                _wasDrawingStroke = true;
+            }
+            else if (eventType == EventType.MouseDrag)
+            {
+                DrawHighlightBrushStep((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter, isLine: true, erase: false);
+            }
+
+            _highlightCanvas.Apply();
+            _hasUnsavedChanges = true;
+        }
+
+        private void DrawHighlightBrushStep(int x0, int y0, int x1, int y1, float canvasDiameter, bool isLine, bool erase)
+        {
+            if (_highlightCanvas == null) return;
+
+            int hx0 = Math.Clamp((int)MathF.Round(x0 * HighlightScale), 0, HighlightResolution - 1);
+            int hy0 = Math.Clamp((int)MathF.Round(y0 * HighlightScale), 0, HighlightResolution - 1);
+            float scaledDiam = Math.Max(1f, canvasDiameter * HighlightScale);
+            Color32 color = ActiveHighlightColor;
+
+            if (!isLine)
+            {
+                _highlightCanvas.DrawBrushDot(hx0, hy0, scaledDiam, color, erase, singlePassStroke: !erase);
+                return;
+            }
+
+            int hx1 = Math.Clamp((int)MathF.Round(x1 * HighlightScale), 0, HighlightResolution - 1);
+            int hy1 = Math.Clamp((int)MathF.Round(y1 * HighlightScale), 0, HighlightResolution - 1);
+            _highlightCanvas.DrawBrushLine(hx0, hy0, hx1, hy1, scaledDiam, color, erase, singlePassStroke: !erase);
         }
 
         private void HandleTextClick(Vector2 mouseGui, float normX, float normY, Rect mapGuiRect)
         {
+            if (!CanUseCharcoalTools)
+            {
+                ShowWarning("Charcoal is required for this tool!");
+                return;
+            }
+
             int hitIdx = FindTextLabelAtScreenPos(mouseGui, mapGuiRect);
             if (hitIdx >= 0)
             {
@@ -767,6 +920,12 @@ namespace PaintInMap.Drawing
 
         private void HandleStampPlace(float normX, float normY)
         {
+            if (!CanUseCharcoalTools)
+            {
+                ShowWarning("Charcoal is required for this tool!");
+                return;
+            }
+
             if (SelectedStampIndex < 0 || SelectedStampIndex >= Stamps.Count)
                 return;
 
@@ -985,7 +1144,9 @@ namespace PaintInMap.Drawing
 
                 _canvas ??= new DrawingCanvas(CanvasResolution, CanvasResolution);
                 _canvas.Clear();
-                _saveManager.LoadDrawing(_currentSaveSlot, _currentRegionKey, _canvas, _placedStamps, _textLabels, Stamps);
+                _highlightCanvas ??= new DrawingCanvas(HighlightResolution, HighlightResolution, FilterMode.Bilinear);
+                _highlightCanvas.Clear();
+                _saveManager.LoadDrawing(_currentSaveSlot, _currentRegionKey, _canvas, _highlightCanvas, _placedStamps, _textLabels, Stamps);
             }
         }
 
@@ -1067,24 +1228,52 @@ namespace PaintInMap.Drawing
 
         private void TryActivateDrawingMode()
         {
-            if (RequiresCharcoal() && !HasCharcoal())
+            bool canCharcoal = CanUseCharcoalTools;
+            bool canMarker = CanUseMarkerTool;
+            if (!canCharcoal && !canMarker)
             {
-                _showNoCharcoalWarning = true;
-                _warningTimer = WarningDuration;
-                MelonLogger.Msg("[PaintInMap] Cannot enter drawing mode: no charcoal in inventory (Realistic mode).");
+                ShowWarning("Charcoal (or Spray Paint for Marker) is required!");
+                MelonLogger.Msg("[PaintInMap] Cannot enter drawing mode: neither charcoal nor spray paint available.");
                 return;
             }
 
             IsDrawingMode = true;
-            CurrentTool = DrawingTool.Brush;
+            CurrentTool = canCharcoal ? DrawingTool.Brush : DrawingTool.Highlight;
             SelectedStampIndex = -1;
             _wasDrawingStroke = false;
+            _wasHighlightStroke = false;
             _mouseCapturedByUI = false;
+            _showWarning = false;
 
             if (_panelMap != null)
                 SyncSaveAndRegion(_panelMap);
 
-            MelonLogger.Msg($"[PaintInMap] Drawing mode ON (region='{_currentRegionKey}').");
+            MelonLogger.Msg($"[PaintInMap] Drawing mode ON (region='{_currentRegionKey}', tool={CurrentTool}).");
+        }
+
+        private void ShowWarning(string message)
+        {
+            _warningMessage = message;
+            _showWarning = true;
+            _warningTimer = WarningDuration;
+        }
+
+        private string FormatStatusBadgeText()
+        {
+            string hotkey = FormatHotkeyText();
+            if (IsDrawingMode)
+                return $"Drawing: ON ({hotkey})";
+
+            if (CanUseCharcoalTools)
+            {
+                return !RequiresCharcoal() && !HasCharcoal()
+                    ? $"Paint: [{hotkey}] | Free Draw"
+                    : $"Paint: [{hotkey}] | Charcoal: OK";
+            }
+
+            return CanUseMarkerTool
+                ? $"Paint: [{hotkey}] | Marker: OK"
+                : $"Paint: [{hotkey}] | No Charcoal";
         }
 
         private void DeactivateDrawingMode()
@@ -1106,6 +1295,11 @@ namespace PaintInMap.Drawing
             return Settings.Instance.charcoalMode == CharcoalMode.Realistic;
         }
 
+        private static bool RequiresSprayPaint()
+        {
+            return Settings.Instance.markerMode == CharcoalMode.Realistic;
+        }
+
         private static bool HasCharcoal()
         {
             try
@@ -1120,6 +1314,49 @@ namespace PaintInMap.Drawing
             catch (Exception ex)
             {
                 MelonLogger.Warning($"[PaintInMap] Could not check charcoal inventory: {ex.Message}");
+                return false;
+            }
+        }
+
+        private static bool HasSprayPaint()
+        {
+            try
+            {
+                var inventory = GameManager.GetInventoryComponent();
+                if (inventory == null) return false;
+
+                if (inventory.HasNonRuinedItem("GEAR_SprayPaintCan") ||
+                    inventory.HasNonRuinedItem("GEAR_SprayPaintCanGlyphA"))
+                {
+                    return true;
+                }
+
+                var items = inventory.m_Items;
+                if (items == null) return false;
+
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var entry = items[i];
+                    if (entry == null) continue;
+
+                    var gi = entry.m_GearItem;
+                    if (gi != null && gi.m_SprayPaintCan != null && !gi.m_WornOut)
+                        return true;
+
+                    string? name = entry.m_GearItemName;
+                    if (!string.IsNullOrEmpty(name) &&
+                        name.Contains("SprayPaint", StringComparison.OrdinalIgnoreCase) &&
+                        (gi == null || !gi.m_WornOut))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning($"[PaintInMap] Could not check spray paint inventory: {ex.Message}");
                 return false;
             }
         }
@@ -1172,9 +1409,11 @@ namespace PaintInMap.Drawing
         {
             if (_canvas == null || !_wasDrawingStroke) return;
             _wasDrawingStroke = false;
+            _wasHighlightStroke = false;
             var patch = _canvas.EndUndoCapture();
-            if (patch != null || _strokeStampsBefore != null || _strokeLabelsBefore != null)
-                PushUndoEntry(new UndoEntry(patch, _strokeStampsBefore, _strokeLabelsBefore));
+            var hlPatch = _highlightCanvas?.EndUndoCapture();
+            if (patch != null || hlPatch != null || _strokeStampsBefore != null || _strokeLabelsBefore != null)
+                PushUndoEntry(new UndoEntry(patch, _strokeStampsBefore, _strokeLabelsBefore, hlPatch));
             _strokeStampsBefore = null;
             _strokeLabelsBefore = null;
         }
@@ -1226,11 +1465,11 @@ namespace PaintInMap.Drawing
                 list[i].Dispose();
         }
 
-        private void DrawNoCharcoalWarning()
+        private void DrawWarningBanner()
         {
             EnsureCursorAssets();
 
-            float boxW = 460f;
+            float boxW = 480f;
             float boxH = 48f;
             float x = (Screen.width - boxW) / 2f;
             float y = Screen.height * 0.14f;
@@ -1246,7 +1485,7 @@ namespace PaintInMap.Drawing
                 fontSize = 17,
                 fontStyle = FontStyle.Bold
             };
-            GUI.Label(new Rect(x, y, boxW, boxH), "Charcoal is required to draw on the map!", style);
+            GUI.Label(new Rect(x, y, boxW, boxH), _warningMessage, style);
             GUI.color = prev;
         }
 
@@ -1282,6 +1521,20 @@ namespace PaintInMap.Drawing
                     float r = Math.Max(2f, EraserSize * 0.5f * zoomScale);
                     DrawRectOutline(new Rect(mouseGui.x - r, mouseGui.y - r, r * 2f, r * 2f), 1.5f, new Color(0.95f, 0.95f, 0.95f, 0.85f));
                     DrawRectOutline(new Rect(mouseGui.x - r - 1f, mouseGui.y - r - 1f, r * 2f + 2f, r * 2f + 2f), 1f, new Color(0.1f, 0.1f, 0.1f, 0.8f));
+                    break;
+                }
+
+                case DrawingTool.Highlight:
+                {
+                    float d = Math.Max(8f, HighlightSize * zoomScale);
+                    Rect cursorRect = new(mouseGui.x - d * 0.5f, mouseGui.y - d * 0.5f, d, d);
+                    Color32 active = ActiveHighlightColor;
+                    Color prev = GUI.color;
+                    GUI.color = new Color(active.r / 255f, active.g / 255f, active.b / 255f, 0.36f);
+                    GUI.DrawTexture(cursorRect, _circleCursorTex!, ScaleMode.StretchToFill, true);
+                    GUI.color = new Color(active.r / 255f, active.g / 255f, active.b / 255f, 0.92f);
+                    GUI.DrawTexture(cursorRect, _circleRingTex!, ScaleMode.StretchToFill, true);
+                    GUI.color = prev;
                     break;
                 }
 
@@ -1372,26 +1625,51 @@ namespace PaintInMap.Drawing
 
             if (_penCursorTex == null)
             {
-                var c = new DrawingCanvas(32, 32);
-                var outline = new Color32(235, 228, 210, 220);
-                var charcoalBody = new Color32(34, 33, 31, 245);
-                var charcoalMid = new Color32(58, 56, 52, 245);
-
-                c.DrawLine(2, 29, 26, 5, 4, outline);
-                c.DrawLine(2, 29, 25, 6, 3, charcoalBody);
-                c.DrawLine(7, 24, 24, 7, 2, charcoalMid);
-                c.DrawCircle(1, 30, 1, charcoalBody);
-                c.Apply();
-
-                _penCursorTex = new Texture2D(32, 32, TextureFormat.RGBA32, false)
+                _penCursorTex = BuildTextureFromTempCanvas(32, (c) =>
                 {
-                    filterMode = FilterMode.Bilinear,
-                    hideFlags = HideFlags.DontUnloadUnusedAsset
-                };
-                _penCursorTex.SetPixels32(c.Texture.GetPixels32());
-                _penCursorTex.Apply(false);
-                UnityEngine.Object.Destroy(c.Texture);
+                    var outline = new Color32(235, 228, 210, 220);
+                    var charcoalBody = new Color32(34, 33, 31, 245);
+                    var charcoalMid = new Color32(58, 56, 52, 245);
+
+                    c.DrawLine(2, 29, 26, 5, 4, outline);
+                    c.DrawLine(2, 29, 25, 6, 3, charcoalBody);
+                    c.DrawLine(7, 24, 24, 7, 2, charcoalMid);
+                    c.DrawCircle(1, 30, 1, charcoalBody);
+                });
             }
+
+            if (_circleCursorTex == null)
+            {
+                _circleCursorTex = BuildTextureFromTempCanvas(64, c =>
+                {
+                    c.DrawCircle(31, 31, 29, new Color32(255, 255, 255, 255));
+                });
+            }
+
+            if (_circleRingTex == null)
+            {
+                _circleRingTex = BuildTextureFromTempCanvas(64, c =>
+                {
+                    c.DrawCircleOutline(31, 31, 30, 2, new Color32(255, 255, 255, 255));
+                });
+            }
+        }
+
+        private static Texture2D BuildTextureFromTempCanvas(int size, Action<DrawingCanvas> drawAction)
+        {
+            var c = new DrawingCanvas(size, size);
+            drawAction(c);
+            c.Apply();
+
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                filterMode = FilterMode.Bilinear,
+                hideFlags = HideFlags.DontUnloadUnusedAsset
+            };
+            tex.SetPixels32(c.Texture.GetPixels32());
+            tex.Apply(false);
+            UnityEngine.Object.Destroy(c.Texture);
+            return tex;
         }
     }
 }

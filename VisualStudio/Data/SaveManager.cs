@@ -34,11 +34,12 @@ namespace PaintInMap.Data
             }
         }
 
-        /// <summary>Save the current canvas, placed stamps, and text labels for a given save slot and region</summary>
+        /// <summary>Save the current canvas, highlight layer, placed stamps, and text labels for a given save slot and region</summary>
         public void SaveDrawing(
             string saveSlot,
             string regionName,
             DrawingCanvas canvas,
+            DrawingCanvas highlightCanvas,
             List<PlacedStamp> placedStamps,
             List<PlacedTextLabel> textLabels)
         {
@@ -52,7 +53,8 @@ namespace PaintInMap.Data
                     Directory.CreateDirectory(dir);
 
                 bool hasCanvas = !canvas.IsEmpty();
-                if (!hasCanvas && placedStamps.Count == 0 && textLabels.Count == 0)
+                bool hasHighlight = !highlightCanvas.IsEmpty();
+                if (!hasCanvas && !hasHighlight && placedStamps.Count == 0 && textLabels.Count == 0)
                 {
                     if (File.Exists(filePath))
                         File.Delete(filePath);
@@ -93,6 +95,7 @@ namespace PaintInMap.Data
                 {
                     SceneName = regionName,
                     CanvasDataBase64 = hasCanvas ? Convert.ToBase64String(canvas.ToPNG()) : "",
+                    HighlightDataBase64 = hasHighlight ? Convert.ToBase64String(highlightCanvas.ToPNG()) : "",
                     Width = canvas.Width,
                     Height = canvas.Height,
                     ModVersion = BuildInfo.Version,
@@ -113,11 +116,12 @@ namespace PaintInMap.Data
             }
         }
 
-        /// <summary>Load saved canvas, placed stamps, and text labels for a given save slot and region</summary>
+        /// <summary>Load saved canvas, highlight layer, placed stamps, and text labels for a given save slot and region</summary>
         public void LoadDrawing(
             string saveSlot,
             string regionName,
             DrawingCanvas canvas,
+            DrawingCanvas highlightCanvas,
             List<PlacedStamp> targetStamps,
             List<PlacedTextLabel> targetTextLabels,
             IReadOnlyList<StampDefinition> availableDefinitions)
@@ -138,6 +142,12 @@ namespace PaintInMap.Data
                 {
                     byte[] pngData = Convert.FromBase64String(saveData.CanvasDataBase64);
                     canvas.LoadFromPNG(pngData);
+                }
+
+                if (!string.IsNullOrEmpty(saveData.HighlightDataBase64))
+                {
+                    byte[] hlData = Convert.FromBase64String(saveData.HighlightDataBase64);
+                    highlightCanvas.LoadFromPNG(hlData);
                 }
 
                 if (saveData.Stamps != null && saveData.Stamps.Count > 0)
