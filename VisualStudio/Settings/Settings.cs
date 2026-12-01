@@ -1,10 +1,26 @@
 namespace PaintInMap
 {
+    /// <summary>Determines whether drawing on the map requires charcoal in inventory</summary>
+    public enum CharcoalMode
+    {
+        /// <summary>Requires at least one piece of charcoal in inventory (not consumed)</summary>
+        Realistic = 0,
+        /// <summary>Allows drawing freely without needing charcoal in inventory</summary>
+        Simplified = 1
+    }
+
 #pragma warning disable CS1591
     /// <summary>Mod settings accessible through the in-game ModSettings menu</summary>
     public class Settings : JsonModSettings
     {
         internal static Settings Instance { get; } = new();
+
+        [Section("Gameplay")]
+
+        [Name("Charcoal Requirement")]
+        [Description("Realistic: requires charcoal in your inventory to draw. Simplified: allows drawing freely without charcoal.")]
+        [Choice("Realistic", "Simplified")]
+        public CharcoalMode charcoalMode = CharcoalMode.Realistic;
 
         [Section("Hotkey")]
 

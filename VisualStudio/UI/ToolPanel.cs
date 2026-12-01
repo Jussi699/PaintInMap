@@ -86,7 +86,7 @@ namespace PaintInMap.UI
         }
 
         /// <summary>Draw the small status badge at bottom-left while the map is open</summary>
-        public void DrawStatusBadge(bool isDrawingMode, bool hasCharcoal, string hotkeyText)
+        public void DrawStatusBadge(bool isDrawingMode, bool requiresCharcoal, bool hasCharcoal, string hotkeyText)
         {
             EnsureInitialized();
 
@@ -100,9 +100,11 @@ namespace PaintInMap.UI
 
             string statusText = isDrawingMode
                 ? $"Drawing: ON ({hotkeyText})"
-                : hasCharcoal
-                    ? $"Paint: [{hotkeyText}] | Charcoal: OK"
-                    : $"Paint: [{hotkeyText}] | No Charcoal";
+                : !requiresCharcoal
+                    ? $"Paint: [{hotkeyText}] | Free Draw"
+                    : hasCharcoal
+                        ? $"Paint: [{hotkeyText}] | Charcoal: OK"
+                        : $"Paint: [{hotkeyText}] | No Charcoal";
 
             float btnW = 84f;
             GUI.Label(

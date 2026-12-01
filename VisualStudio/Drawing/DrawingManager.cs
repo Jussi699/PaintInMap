@@ -305,7 +305,7 @@ namespace PaintInMap.Drawing
             SyncSaveAndRegion(panelMap);
 
             if (!wasAlreadyOpen)
-                MelonLogger.Msg($"[PaintInMap] Map opened: region='{_currentRegionKey}', save='{_currentSaveSlot}', charcoal={HasCharcoal()}");
+                MelonLogger.Msg($"[PaintInMap] Map opened: region='{_currentRegionKey}', save='{_currentSaveSlot}', mode={Settings.Instance.charcoalMode}, charcoal={HasCharcoal()}");
         }
 
         /// <summary>Called when Panel_Map closes</summary>
@@ -343,7 +343,7 @@ namespace PaintInMap.Drawing
                 if (_showNoCharcoalWarning)
                 {
                     _warningTimer -= Time.unscaledDeltaTime;
-                    if (_warningTimer <= 0f)
+                    if (_warningTimer <= 0f || !RequiresCharcoal())
                         _showNoCharcoalWarning = false;
                 }
 
@@ -401,7 +401,7 @@ namespace PaintInMap.Drawing
                 DrawNoCharcoalWarning();
 
             // Render UI first so IMGUI buttons and sliders consume their MouseDown/MouseDrag events
-            _toolPanel.DrawStatusBadge(IsDrawingMode, HasCharcoal(), FormatHotkeyText());
+            _toolPanel.DrawStatusBadge(IsDrawingMode, RequiresCharcoal(), HasCharcoal(), FormatHotkeyText());
 
             if (!IsDrawingMode || _canvas == null)
                 return;
@@ -1015,11 +1015,11 @@ namespace PaintInMap.Drawing
 
         private void TryActivateDrawingMode()
         {
-            if (!HasCharcoal())
+            if (RequiresCharcoal() && !HasCharcoal())
             {
                 _showNoCharcoalWarning = true;
                 _warningTimer = WarningDuration;
-                MelonLogger.Msg("[PaintInMap] Cannot enter drawing mode: no charcoal in inventory.");
+                MelonLogger.Msg("[PaintInMap] Cannot enter drawing mode: no charcoal in inventory (Realistic mode).");
                 return;
             }
 
@@ -1046,6 +1046,11 @@ namespace PaintInMap.Drawing
             _mouseCapturedByUI = false;
             SaveCurrentDrawing();
             MelonLogger.Msg("[PaintInMap] Drawing mode OFF.");
+        }
+
+        private static bool RequiresCharcoal()
+        {
+            return Settings.Instance.charcoalMode == CharcoalMode.Realistic;
         }
 
         private static bool HasCharcoal()
