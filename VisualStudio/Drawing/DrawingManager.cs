@@ -52,6 +52,8 @@ namespace PaintInMap.Drawing
         private const float WarningDuration = 3f;
         private const float HotkeyCooldownSeconds = 0.2f;
         private const float BaseTextFontSize = 48f;
+        private const float MinMapZoomScale = 0.65f;
+        private const float MaxMapZoomScale = 5.0f;
 
         /// <summary>Minimum allowed highlighter diameter in reference canvas pixels</summary>
         public const float MinHighlightSize = 12f;
@@ -188,6 +190,9 @@ namespace PaintInMap.Drawing
         private Vector2 _lastCanvasPos;
         private bool _wasDrawingStroke;
         private bool _wasHighlightStroke;
+        private bool _isPanningMap;
+        private int _panButton = -1;
+        private Vector2 _lastPanMouseGui;
         private Rect _lastMapGuiRect;
 
         private Texture2D? _penCursorTex;
@@ -404,6 +409,9 @@ namespace PaintInMap.Drawing
 
             _isMapOpen = false;
             _wasDrawingStroke = false;
+            _wasHighlightStroke = false;
+            _isPanningMap = false;
+            _panButton = -1;
             _mouseCapturedByUI = false;
             _toolPanel.ClearBadgeRect();
         }
@@ -591,12 +599,34 @@ namespace PaintInMap.Drawing
                 _hasImguiMousePos = true;
             }
 
-            // Release capture on MouseUp regardless of cursor position
-            if (ev.rawType == EventType.MouseUp && ev.button == 0)
+            // Release capture or map panning on MouseUp regardless of cursor position
+            if (ev.rawType == EventType.MouseUp)
             {
-                if (_wasDrawingStroke)
-                    FinishActiveStroke();
-                _mouseCapturedByUI = false;
+                if (_isPanningMap && ev.button == _panButton)
+                {
+                    _isPanningMap = false;
+                    _panButton = -1;
+                    return;
+                }
+
+                if (ev.button == 0)
+                {
+                    if (_wasDrawingStroke)
+                        FinishActiveStroke();
+                    _mouseCapturedByUI = false;
+                    return;
+                }
+            }
+
+            // Continue smooth map panning while RMB / MMB / Space+LMB drag is active
+            if (_isPanningMap)
+            {
+                if (ev.type == EventType.MouseDrag && ev.button == _panButton)
+                {
+                    PanMapByScreenDelta(_lastPanMouseGui, ev.mousePosition);
+                    _lastPanMouseGui = ev.mousePosition;
+                    ev.Use();
+                }
                 return;
             }
 
@@ -627,19 +657,44 @@ namespace PaintInMap.Drawing
             if (_mouseCapturedByUI)
                 return;
 
-            // Scroll wheel rotates active stamp by 15 degrees per notch when hovering the map
-            if (CurrentTool == DrawingTool.Stamp && ev.type == EventType.ScrollWheel && mapGuiRect.Contains(ev.mousePosition))
+            // Scroll wheel zooms map smoothly toward cursor (Shift/Alt + wheel rotates active stamp)
+            if (ev.type == EventType.ScrollWheel)
             {
-                float delta = ev.delta.y > 0f ? 15f : ev.delta.y < 0f ? -15f : 0f;
-                if (delta != 0f)
+                if (Math.Abs(ev.delta.y) > 0.001f)
                 {
-                    RotateStamp(delta);
+                    bool stampModifierHeld = CurrentTool == DrawingTool.Stamp &&
+                        (ev.shift || ev.alt ||
+                         IsKeyHeld(KeyCode.LeftShift) || IsKeyHeld(KeyCode.RightShift) ||
+                         IsKeyHeld(KeyCode.LeftAlt) || IsKeyHeld(KeyCode.RightAlt));
+
+                    if (stampModifierHeld)
+                    {
+                        RotateStamp(ev.delta.y > 0f ? 15f : -15f);
+                    }
+                    else
+                    {
+                        ZoomMapAtScreenPoint(ev.mousePosition, ev.delta.y);
+                    }
                     ev.Use();
                 }
                 return;
             }
 
-            // Only process left mouse button events on the map
+            // Right-click, middle-click, or Space + Left-click pans the map directly in drawing mode
+            if (ev.type == EventType.MouseDown &&
+                (ev.button == 1 || ev.button == 2 || (ev.button == 0 && !_isEditingText && IsKeyHeld(KeyCode.Space))))
+            {
+                if (_wasDrawingStroke)
+                    FinishActiveStroke();
+
+                _isPanningMap = true;
+                _panButton = ev.button;
+                _lastPanMouseGui = ev.mousePosition;
+                ev.Use();
+                return;
+            }
+
+            // Only process left mouse button events on the map for drawing tools
             if (ev.button != 0) return;
             if (ev.type != EventType.MouseDown && ev.type != EventType.MouseDrag)
                 return;
@@ -1191,31 +1246,109 @@ namespace PaintInMap.Drawing
             }
         }
 
+        private bool TryGetMapTransformAndCamera(Panel_Map panelMap, out Transform? mapTransform, out Camera? uiCam)
+        {
+            mapTransform = null;
+            uiCam = null;
+
+            try
+            {
+                mapTransform = panelMap.IsWorldMapActive()
+                    ? panelMap.m_WorldMapParent
+                    : panelMap.m_MapElementsTransform;
+                if (mapTransform == null) return false;
+
+                uiCam = NGUITools.FindCameraForLayer(panelMap.gameObject.layer);
+                return uiCam != null;
+            }
+            catch
+            {
+                mapTransform = null;
+                uiCam = null;
+                return false;
+            }
+        }
+
+        private void PanMapByScreenDelta(Vector2 prevMouseGui, Vector2 currMouseGui)
+        {
+            if (_panelMap == null) return;
+            if (!TryGetMapTransformAndCamera(_panelMap, out Transform? mapTransform, out Camera? uiCam) ||
+                mapTransform == null || uiCam == null)
+            {
+                return;
+            }
+
+            float depth = uiCam.WorldToScreenPoint(mapTransform.position).z;
+            Vector3 worldPrev = uiCam.ScreenToWorldPoint(new Vector3(prevMouseGui.x, Screen.height - prevMouseGui.y, depth));
+            Vector3 worldCurr = uiCam.ScreenToWorldPoint(new Vector3(currMouseGui.x, Screen.height - currMouseGui.y, depth));
+
+            mapTransform.position += worldCurr - worldPrev;
+            ClampAndNotifyMapTransform(_panelMap, mapTransform);
+        }
+
+        private void ZoomMapAtScreenPoint(Vector2 mouseGui, float scrollDeltaY)
+        {
+            if (_panelMap == null) return;
+            if (!TryGetMapTransformAndCamera(_panelMap, out Transform? mapTransform, out Camera? uiCam) ||
+                mapTransform == null || uiCam == null)
+            {
+                return;
+            }
+
+            float curScale = Math.Max(0.25f, mapTransform.localScale.x);
+            float notches = Math.Clamp(-scrollDeltaY, -3f, 3f);
+            float maxZoom = Math.Max(MaxMapZoomScale, _panelMap.m_ZoomedInSize * 2f);
+            float newScale = Math.Clamp(curScale * MathF.Pow(1.06f, notches), MinMapZoomScale, maxZoom);
+            if (Math.Abs(newScale - curScale) < 0.0001f)
+                return;
+
+            float depth = uiCam.WorldToScreenPoint(mapTransform.position).z;
+            Vector3 mouseWorldBefore = uiCam.ScreenToWorldPoint(new Vector3(mouseGui.x, Screen.height - mouseGui.y, depth));
+            Vector3 offsetFromOrigin = mouseWorldBefore - mapTransform.position;
+
+            float ratio = newScale / curScale;
+            mapTransform.localScale = new Vector3(newScale, newScale, mapTransform.localScale.z);
+            mapTransform.position += offsetFromOrigin * (1f - ratio);
+
+            ClampAndNotifyMapTransform(_panelMap, mapTransform);
+        }
+
+        private static void ClampAndNotifyMapTransform(Panel_Map panelMap, Transform mapTransform)
+        {
+            bool isWorld = panelMap.IsWorldMapActive();
+            float scale = Math.Max(0.5f, mapTransform.localScale.x);
+            Vector3 orig = isWorld ? Vector3.zero : panelMap.m_MapElementsOrigPos;
+            float maxOffset = Math.Max(450f, MapLocalHalfExtent * scale + 250f);
+
+            Vector3 lp = mapTransform.localPosition;
+            lp.x = Math.Clamp(lp.x, orig.x - maxOffset, orig.x + maxOffset);
+            lp.y = Math.Clamp(lp.y, orig.y - maxOffset, orig.y + maxOffset);
+            mapTransform.localPosition = lp;
+
+            if (!isWorld)
+                panelMap.m_IsZoomed = scale > 1.15f;
+
+            panelMap.OnMapElementsPositionChanged();
+        }
+
         private Rect GetMapCanvasGuiRect(Panel_Map panelMap)
         {
             try
             {
-                Transform? mapTransform = panelMap.IsWorldMapActive()
-                    ? panelMap.m_WorldMapParent
-                    : panelMap.m_MapElementsTransform;
-
-                if (mapTransform != null)
+                if (TryGetMapTransformAndCamera(panelMap, out Transform? mapTransform, out Camera? uiCam) &&
+                    mapTransform != null && uiCam != null)
                 {
-                    Camera? uiCam = NGUITools.FindCameraForLayer(panelMap.gameObject.layer);
-                    if (uiCam != null)
-                    {
-                        Vector3 worldBL = mapTransform.TransformPoint(new Vector3(-MapLocalHalfExtent, -MapLocalHalfExtent, 0f));
-                        Vector3 worldTR = mapTransform.TransformPoint(new Vector3(MapLocalHalfExtent, MapLocalHalfExtent, 0f));
+                    Vector3 worldBL = mapTransform.TransformPoint(new Vector3(-MapLocalHalfExtent, -MapLocalHalfExtent, 0f));
+                    Vector3 worldTR = mapTransform.TransformPoint(new Vector3(MapLocalHalfExtent, MapLocalHalfExtent, 0f));
 
-                        Vector3 screenBL = uiCam.WorldToScreenPoint(worldBL);
-                        Vector3 screenTR = uiCam.WorldToScreenPoint(worldTR);
+                    Vector3 screenBL = uiCam.WorldToScreenPoint(worldBL);
+                    Vector3 screenTR = uiCam.WorldToScreenPoint(worldTR);
 
-                        float width = screenTR.x - screenBL.x;
-                        float height = screenTR.y - screenBL.y;
+                    float width = screenTR.x - screenBL.x;
+                    float height = screenTR.y - screenBL.y;
 
-                        if (width > 64f && height > 64f)
-                            return new Rect(screenBL.x, Screen.height - screenTR.y, width, height);
-                    }
+                    if (width > 64f && height > 64f)
+                        return new Rect(screenBL.x, Screen.height - screenTR.y, width, height);
                 }
             }
             catch
@@ -1242,6 +1375,8 @@ namespace PaintInMap.Drawing
             SelectedStampIndex = -1;
             _wasDrawingStroke = false;
             _wasHighlightStroke = false;
+            _isPanningMap = false;
+            _panButton = -1;
             _mouseCapturedByUI = false;
             _showWarning = false;
 
@@ -1285,6 +1420,8 @@ namespace PaintInMap.Drawing
                 FinishActiveStroke();
 
             IsDrawingMode = false;
+            _isPanningMap = false;
+            _panButton = -1;
             _mouseCapturedByUI = false;
             SaveCurrentDrawing();
             MelonLogger.Msg("[PaintInMap] Drawing mode OFF.");
@@ -1496,6 +1633,20 @@ namespace PaintInMap.Drawing
 
             Vector2 mouseGui = GetMouseGuiPosition();
             EnsureCursorAssets();
+
+            if (_isPanningMap)
+            {
+                Color prev = GUI.color;
+                GUI.color = new Color(0.92f, 0.87f, 0.74f, 0.9f);
+                GUI.DrawTexture(new Rect(mouseGui.x - 9f, mouseGui.y - 1.5f, 18f, 3f), _whitePixelTex!);
+                GUI.DrawTexture(new Rect(mouseGui.x - 1.5f, mouseGui.y - 9f, 3f, 18f), _whitePixelTex!);
+                GUI.color = new Color(0.12f, 0.11f, 0.10f, 0.95f);
+                GUI.DrawTexture(new Rect(mouseGui.x - 8f, mouseGui.y - 0.5f, 16f, 1f), _whitePixelTex!);
+                GUI.DrawTexture(new Rect(mouseGui.x - 0.5f, mouseGui.y - 8f, 1f, 16f), _whitePixelTex!);
+                GUI.color = prev;
+                return;
+            }
+
             float zoomScale = _canvas != null && _canvas.Width > 0
                 ? mapGuiRect.width / _canvas.Width
                 : 1f;
