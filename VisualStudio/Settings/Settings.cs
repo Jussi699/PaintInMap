@@ -27,6 +27,11 @@ namespace PaintInMap
         [Choice("Realistic", "Simplified")]
         public CharcoalMode markerMode = CharcoalMode.Realistic;
 
+        [Name("Pen Color Requirement")]
+        [Description("Realistic: requires a spray paint can in your inventory to unlock colored Pen inks (Charcoal black remains available). Simplified: use all Pen colors freely without spray paint.")]
+        [Choice("Realistic", "Simplified")]
+        public CharcoalMode penColorMode = CharcoalMode.Realistic;
+
         [Section("Hotkey")]
 
         [Name("Toggle Drawing Key")]

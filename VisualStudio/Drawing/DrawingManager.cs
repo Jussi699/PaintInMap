@@ -83,6 +83,16 @@ namespace PaintInMap.Drawing
         /// <summary>Charcoal color matching TLD map markings</summary>
         private static readonly Color32 CharcoalColor = new(30, 29, 27, 245);
 
+        /// <summary>Preset opaque pen colors (Charcoal first, followed by spray-paint-unlocked inks)</summary>
+        public static readonly Color32[] PenPalette =
+        {
+            CharcoalColor,
+            new(178, 42, 36, 245),
+            new(198, 126, 24, 245),
+            new(42, 128, 64, 245),
+            new(44, 104, 174, 245)
+        };
+
         /// <summary>Whether the map panel is currently open</summary>
         public bool IsMapOpen => _isMapOpen;
 
@@ -100,6 +110,15 @@ namespace PaintInMap.Drawing
 
         /// <summary>Current highlighter marker diameter in reference canvas pixels</summary>
         public float HighlightSize { get; set; }
+
+        /// <summary>Active preset index into PenPalette</summary>
+        public int SelectedPenColorIndex { get; set; }
+
+        /// <summary>Effective preset index into PenPalette (falls back to 0 when colored inks are locked)</summary>
+        public int EffectivePenColorIndex => CanSelectPenColors ? Math.Clamp(SelectedPenColorIndex, 0, PenPalette.Length - 1) : 0;
+
+        /// <summary>Currently active opaque pen color</summary>
+        public Color32 ActivePenColor => PenPalette[EffectivePenColorIndex];
 
         /// <summary>Active preset index into HighlightPalette</summary>
         public int SelectedHighlightColorIndex { get; set; }
@@ -142,6 +161,9 @@ namespace PaintInMap.Drawing
 
         /// <summary>True when Marker tool is permitted (Simplified marker or non-ruined spray paint in inventory)</summary>
         public bool CanUseMarkerTool => !RequiresSprayPaint() || HasSprayPaint();
+
+        /// <summary>True when colored Pen inks (palette indices 1+) are unlocked</summary>
+        public bool CanSelectPenColors => Settings.Instance.penColorMode != CharcoalMode.Realistic || HasSprayPaint();
 
         /// <summary>Whether the active map currently has any strokes, highlights, stamps, or text labels to clear</summary>
         public bool CanClear =>
@@ -260,6 +282,18 @@ namespace PaintInMap.Drawing
         {
             EditingFontSize = Math.Clamp(MathF.Round(EditingFontSize + delta), MinTextSize, MaxTextSize);
             TextSize = EditingFontSize;
+        }
+
+        /// <summary>Select a preset color for the Pen tool, requiring spray paint for colors when Realistic</summary>
+        public void SelectPenColor(int index)
+        {
+            int clamped = Math.Clamp(index, 0, PenPalette.Length - 1);
+            if (clamped != 0 && !CanSelectPenColors)
+            {
+                ShowWarning("Spray paint can is required for Pen colors!");
+                return;
+            }
+            SelectedPenColorIndex = clamped;
         }
 
         /// <summary>Rotate the active stamp preview angle in degrees (wrapped to [0..360))</summary>
@@ -792,6 +826,7 @@ namespace PaintInMap.Drawing
             }
 
             float diameter = Math.Max(1f, erase ? EraserSize : BrushSize);
+            Color32 strokeColor = erase ? CharcoalColor : ActivePenColor;
 
             if (eventType == EventType.MouseDown || !_wasDrawingStroke || _wasHighlightStroke)
             {
@@ -804,7 +839,7 @@ namespace PaintInMap.Drawing
 
                 _strokeStampsBefore = erase && _placedStamps.Count > 0 ? CloneStampList(_placedStamps) : null;
                 _strokeLabelsBefore = erase && _textLabels.Count > 0 ? CloneTextLabelList(_textLabels) : null;
-                _canvas.DrawBrushDot(x, y, diameter, CharcoalColor, erase);
+                _canvas.DrawBrushDot(x, y, diameter, strokeColor, erase);
                 if (erase)
                 {
                     DrawHighlightBrushStep(x, y, x, y, diameter, isLine: false, erase: true);
@@ -816,7 +851,7 @@ namespace PaintInMap.Drawing
             }
             else if (eventType == EventType.MouseDrag)
             {
-                _canvas.DrawBrushLine((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter, CharcoalColor, erase);
+                _canvas.DrawBrushLine((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter, strokeColor, erase);
                 if (erase)
                 {
                     DrawHighlightBrushStep((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter, isLine: true, erase: true);
@@ -1686,7 +1721,8 @@ namespace PaintInMap.Drawing
                 {
                     float tipRadius = Math.Max(1f, BrushSize * 0.5f * zoomScale);
                     Color prev = GUI.color;
-                    GUI.color = new Color(0.14f, 0.14f, 0.13f, 0.75f);
+                    Color32 penCol = ActivePenColor;
+                    GUI.color = new Color(penCol.r / 255f, penCol.g / 255f, penCol.b / 255f, 0.8f);
                     GUI.DrawTexture(
                         new Rect(mouseGui.x - tipRadius, mouseGui.y - tipRadius, tipRadius * 2f, tipRadius * 2f),
                         _whitePixelTex!);
