@@ -97,6 +97,9 @@ namespace PaintInMap.Drawing
         /// <summary>Whether undo history has entries</summary>
         public bool CanUndo => _undoStack.Count > 0;
 
+        /// <summary>Whether the active map currently has any strokes, stamps, or text labels to clear</summary>
+        public bool CanClear => _canvas != null && (!_canvas.IsEmpty() || _placedStamps.Count > 0 || _textLabels.Count > 0);
+
         /// <summary>Current active canvas</summary>
         public DrawingCanvas? Canvas => _canvas;
 
@@ -922,6 +925,7 @@ namespace PaintInMap.Drawing
             if (saveSlot != _currentSaveSlot || regionKey != _currentRegionKey || _canvas == null)
             {
                 CancelTextEdit();
+                _toolPanel.ResetClearConfirm();
                 SaveCurrentDrawing();
                 _currentSaveSlot = saveSlot;
                 _currentRegionKey = regionKey;
@@ -1038,6 +1042,7 @@ namespace PaintInMap.Drawing
         private void DeactivateDrawingMode()
         {
             CancelTextEdit();
+            _toolPanel.ResetClearConfirm();
 
             if (_wasDrawingStroke)
                 FinishActiveStroke();

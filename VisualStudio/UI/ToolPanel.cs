@@ -17,12 +17,15 @@ namespace PaintInMap.UI
         private const int GridCols = 3;
         private const int GridRows = 3;
         private const int StampsPerPage = GridCols * GridRows;
+        private const float ClearConfirmTimeoutSeconds = 3.0f;
 
         private int _currentPage;
         private int _textViewStart;
+        private float _clearConfirmUntilRealtime = -10f;
         private Rect _panelRect;
         private Rect _badgeRect;
         private Rect _textPopupRect;
+        private Rect _clearBtnRect;
         private bool _stylesInitialized;
 
         private Texture2D? _penIconTex;
@@ -39,6 +42,7 @@ namespace PaintInMap.UI
         private GUIStyle? _labelStyle;
         private GUIStyle? _smallBtnStyle;
         private GUIStyle? _dangerBtnStyle;
+        private GUIStyle? _dangerConfirmStyle;
         private GUIStyle? _tooltipStyle;
         private GUIStyle? _badgeLabelStyle;
         private GUIStyle? _textFieldStyle;
@@ -127,7 +131,15 @@ namespace PaintInMap.UI
         {
             _badgeRect = Rect.zero;
             _textPopupRect = Rect.zero;
+            _clearBtnRect = Rect.zero;
             _textViewStart = 0;
+            ResetClearConfirm();
+        }
+
+        /// <summary>Reset any pending two-step Clear confirmation</summary>
+        public void ResetClearConfirm()
+        {
+            _clearConfirmUntilRealtime = -10f;
         }
 
         /// <summary>Clear popup rect when text editing closes</summary>
@@ -141,6 +153,17 @@ namespace PaintInMap.UI
         public void Draw()
         {
             EnsureInitialized();
+
+            bool isClearArmed = _manager.CanClear && Time.realtimeSinceStartup < _clearConfirmUntilRealtime;
+            if (isClearArmed)
+            {
+                Event? ev = Event.current;
+                if (ev != null && ev.type == EventType.MouseDown && !_clearBtnRect.Contains(ev.mousePosition))
+                {
+                    ResetClearConfirm();
+                    isClearArmed = false;
+                }
+            }
 
             float panelHeight = CalculatePanelHeight();
             float panelX = 18f;
@@ -198,16 +221,34 @@ namespace PaintInMap.UI
 
             y += navH + 8f;
 
-            // 6. Undo + Clear row
+            // 6. Undo + Clear row (two-step confirmation: Clear -> Sure?)
             float halfBtnW = (w - 6f) / 2f;
             float utilBtnH = 24f;
             GUI.enabled = _manager.CanUndo;
             if (GUI.Button(new Rect(x, y, halfBtnW, utilBtnH), "Undo", _smallBtnStyle!))
+            {
+                ResetClearConfirm();
                 _manager.Undo();
+            }
             GUI.enabled = true;
 
-            if (GUI.Button(new Rect(x + halfBtnW + 6f, y, halfBtnW, utilBtnH), "Clear", _dangerBtnStyle!))
-                _manager.ClearCanvas();
+            _clearBtnRect = new Rect(x + halfBtnW + 6f, y, halfBtnW, utilBtnH);
+            GUI.enabled = _manager.CanClear;
+            string clearLabel = isClearArmed ? "Sure?" : "Clear";
+            GUIStyle clearStyle = isClearArmed ? _dangerConfirmStyle! : _dangerBtnStyle!;
+            if (GUI.Button(_clearBtnRect, clearLabel, clearStyle))
+            {
+                if (isClearArmed)
+                {
+                    ResetClearConfirm();
+                    _manager.ClearCanvas();
+                }
+                else
+                {
+                    _clearConfirmUntilRealtime = Time.realtimeSinceStartup + ClearConfirmTimeoutSeconds;
+                }
+            }
+            GUI.enabled = true;
 
             // 7. Tooltip for hovered stamp tile (shown to the RIGHT of the left-side panel)
             if (!string.IsNullOrEmpty(hoveredStampName))
@@ -661,6 +702,13 @@ namespace PaintInMap.UI
             {
                 normal = { background = _bgDanger, textColor = Color.white },
                 hover = { background = MakeSolidTex(new Color32(155, 55, 55, 240)), textColor = Color.white }
+            };
+
+            _dangerConfirmStyle = new GUIStyle(_dangerBtnStyle)
+            {
+                fontStyle = FontStyle.Bold,
+                normal = { background = MakeSolidTex(new Color32(180, 48, 48, 245)), textColor = Color.white },
+                hover = { background = MakeSolidTex(new Color32(205, 62, 62, 255)), textColor = Color.white }
             };
 
             _tooltipStyle = new GUIStyle(GUI.skin.box)
