@@ -44,6 +44,8 @@ namespace PaintInMap.Drawing
 
         private bool _dirty;
         private bool _fullDirty;
+        private bool _hasAnyPixel;
+        private bool _emptyCheckDirty;
         private int _dirtyMinX;
         private int _dirtyMinY;
         private int _dirtyMaxX;
@@ -89,12 +91,21 @@ namespace PaintInMap.Drawing
         /// <summary>Check if the canvas is completely transparent</summary>
         public bool IsEmpty()
         {
-            for (int i = 0; i < _pixels.Length; i++)
+            if (_emptyCheckDirty)
             {
-                if (_pixels[i].a != 0)
-                    return false;
+                bool any = false;
+                for (int i = 0; i < _pixels.Length; i++)
+                {
+                    if (_pixels[i].a != 0)
+                    {
+                        any = true;
+                        break;
+                    }
+                }
+                _hasAnyPixel = any;
+                _emptyCheckDirty = false;
             }
-            return true;
+            return !_hasAnyPixel;
         }
 
         /// <summary>
@@ -177,12 +188,15 @@ namespace PaintInMap.Drawing
             _texture.Apply(false);
             _dirty = false;
             _fullDirty = false;
+            _emptyCheckDirty = true;
         }
 
         /// <summary>Clear the entire canvas to transparent</summary>
         public void Clear()
         {
             Array.Clear(_pixels, 0, _pixels.Length);
+            _hasAnyPixel = false;
+            _emptyCheckDirty = false;
             _dirty = true;
             _fullDirty = true;
             Apply();
@@ -262,15 +276,51 @@ namespace PaintInMap.Drawing
                 return;
             }
 
-            float stepX = (float)(x1 - x0) / steps;
-            float stepY = (float)(y1 - y0) / steps;
-
-            for (int i = 0; i <= steps; i++)
+            if (diameter <= 2.25f)
             {
-                int px = x0 + (int)MathF.Round(stepX * i);
-                int py = y0 + (int)MathF.Round(stepY * i);
-                DrawBrushDot(px, py, diameter, color, erase, singlePassStroke);
+                float stepX = (float)(x1 - x0) / steps;
+                float stepY = (float)(y1 - y0) / steps;
+
+                for (int i = 0; i <= steps; i++)
+                {
+                    int px = x0 + (int)MathF.Round(stepX * i);
+                    int py = y0 + (int)MathF.Round(stepY * i);
+                    DrawBrushDot(px, py, diameter, color, erase, singlePassStroke);
+                }
+                return;
             }
+
+            // Single-pass capsule rasterization avoids redundant overlap checks on wide brushes
+            float r = (diameter - 0.4f) * 0.5f;
+            float r2 = r * r;
+            int ir = (int)MathF.Ceiling(r);
+
+            int minX = Math.Max(0, Math.Min(x0, x1) - ir);
+            int maxX = Math.Min(Width - 1, Math.Max(x0, x1) + ir);
+            int minY = Math.Max(0, Math.Min(y0, y1) - ir);
+            int maxY = Math.Min(Height - 1, Math.Max(y0, y1) + ir);
+            if (minX > maxX || minY > maxY)
+                return;
+
+            float abX = x1 - x0;
+            float abY = y1 - y0;
+            float invAbLenSq = 1f / (abX * abX + abY * abY);
+
+            for (int py = minY; py <= maxY; py++)
+            {
+                float apY = py - y0;
+                for (int px = minX; px <= maxX; px++)
+                {
+                    float apX = px - x0;
+                    float t = Math.Clamp((apX * abX + apY * abY) * invAbLenSq, 0f, 1f);
+                    float cdX = apX - abX * t;
+                    float cdY = apY - abY * t;
+                    if (cdX * cdX + cdY * cdY <= r2)
+                        PaintOrEraseUnchecked(px, py, color, erase, singlePassStroke);
+                }
+            }
+
+            MarkDirtyRect(minX, minY, maxX, maxY);
         }
 
         /// <summary>Draw or erase a filled circle (top-down coordinates)</summary>
@@ -552,6 +602,7 @@ namespace PaintInMap.Drawing
                     _texture.SetPixels32(_pixels);
                     _texture.Apply(false);
                 }
+                _emptyCheckDirty = true;
                 _dirty = false;
                 _fullDirty = false;
             }
@@ -631,17 +682,26 @@ namespace PaintInMap.Drawing
         private void ErasePixelUnchecked(int x, int y)
         {
             int idx = (Height - 1 - y) * Width + x;
-            _pixels[idx] = new Color32(0, 0, 0, 0);
+            if (_pixels[idx].a != 0)
+            {
+                _pixels[idx] = new Color32(0, 0, 0, 0);
+                if (_hasAnyPixel)
+                    _emptyCheckDirty = true;
+            }
         }
 
         private void BlendPixelUnchecked(int x, int y, Color32 color)
         {
+            if (color.a == 0) return;
+
             int idx = (Height - 1 - y) * Width + x;
             Color32 existing = _pixels[idx];
 
             if (color.a == 255 || existing.a == 0)
             {
                 _pixels[idx] = color;
+                _hasAnyPixel = true;
+                _emptyCheckDirty = false;
                 return;
             }
 
@@ -650,7 +710,12 @@ namespace PaintInMap.Drawing
             float outA = srcA + dstA * (1f - srcA);
             if (outA < 0.002f)
             {
-                _pixels[idx] = new Color32(0, 0, 0, 0);
+                if (_pixels[idx].a != 0)
+                {
+                    _pixels[idx] = new Color32(0, 0, 0, 0);
+                    if (_hasAnyPixel)
+                        _emptyCheckDirty = true;
+                }
                 return;
             }
 
@@ -661,6 +726,15 @@ namespace PaintInMap.Drawing
             byte a = (byte)Math.Clamp(outA * 255f, 0f, 255f);
 
             _pixels[idx] = new Color32(r, g, b, a);
+            if (a > 0)
+            {
+                _hasAnyPixel = true;
+                _emptyCheckDirty = false;
+            }
+            else if (_hasAnyPixel)
+            {
+                _emptyCheckDirty = true;
+            }
         }
     }
 }

@@ -152,7 +152,8 @@ namespace PaintInMap.UI
         {
             EnsureInitialized();
 
-            bool isClearArmed = _manager.CanClear && Time.realtimeSinceStartup < _clearConfirmUntilRealtime;
+            bool canClear = _manager.CanClear;
+            bool isClearArmed = canClear && Time.realtimeSinceStartup < _clearConfirmUntilRealtime;
             if (isClearArmed)
             {
                 Event? ev = Event.current;
@@ -234,7 +235,7 @@ namespace PaintInMap.UI
             GUI.enabled = true;
 
             _clearBtnRect = new Rect(x + halfBtnW + 6f, y, halfBtnW, utilBtnH);
-            GUI.enabled = _manager.CanClear;
+            GUI.enabled = canClear;
             string clearLabel = isClearArmed ? "Sure?" : "Clear";
             GUIStyle clearStyle = isClearArmed ? _dangerConfirmStyle! : _dangerBtnStyle!;
             if (GUI.Button(_clearBtnRect, clearLabel, clearStyle))

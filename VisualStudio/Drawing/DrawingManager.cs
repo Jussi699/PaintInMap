@@ -51,6 +51,7 @@ namespace PaintInMap.Drawing
         private const int MaxUndoSteps = 20;
         private const float WarningDuration = 3f;
         private const float HotkeyCooldownSeconds = 0.2f;
+        private const float InventoryCacheIntervalSeconds = 0.25f;
         private const float BaseTextFontSize = 48f;
         private const float MinMapZoomScale = 0.65f;
         private const float MaxMapZoomScale = 5.0f;
@@ -198,8 +199,13 @@ namespace PaintInMap.Drawing
         private bool _mouseCapturedByUI;
 
         private Panel_Map? _panelMap;
+        private Panel_Map? _cachedCamPanel;
+        private Camera? _cachedUiCam;
         private DrawingCanvas? _canvas;
         private DrawingCanvas? _highlightCanvas;
+        private bool _cachedHasCharcoal;
+        private bool _cachedHasSprayPaint;
+        private float _lastInventoryCheckRealtime = -10f;
         private bool _isMapOpen;
         private bool _vanillaIconsLoaded;
         private bool _hasUnsavedChanges;
@@ -225,6 +231,7 @@ namespace PaintInMap.Drawing
         private Texture2D? _circleRingTex;
         private GUIStyle? _mapTextStyle;
         private GUIStyle? _mapTextOutlineStyle;
+        private GUIStyle? _warningStyle;
 
         /// <summary>Constructor</summary>
         public DrawingManager()
@@ -420,6 +427,7 @@ namespace PaintInMap.Drawing
             bool wasAlreadyOpen = _isMapOpen && _panelMap == panelMap;
             _panelMap = panelMap;
             _isMapOpen = true;
+            RefreshInventoryStatus(force: true);
 
             if (!_vanillaIconsLoaded)
             {
@@ -471,6 +479,8 @@ namespace PaintInMap.Drawing
                 SaveCurrentDrawing();
 
             _isMapOpen = false;
+            _cachedUiCam = null;
+            _cachedCamPanel = null;
             _wasDrawingStroke = false;
             _wasHighlightStroke = false;
             _isPanningMap = false;
@@ -506,6 +516,7 @@ namespace PaintInMap.Drawing
                     return;
 
                 SyncSaveAndRegion(_panelMap);
+                RefreshInventoryStatus();
 
                 // Do not toggle drawing mode or run Ctrl+Z while typing inside the map text popup
                 if (_isEditingText)
@@ -552,16 +563,23 @@ namespace PaintInMap.Drawing
             if (!_isMapOpen || _panelMap == null)
                 return;
 
+            bool isRepaint = Event.current?.type == EventType.Repaint;
+
             if (_canvas != null)
             {
                 _lastMapGuiRect = GetMapCanvasGuiRect(_panelMap);
-                _highlightCanvas?.Render(_lastMapGuiRect);
-                _canvas.Render(_lastMapGuiRect);
-                RenderPlacedStamps(_lastMapGuiRect);
-                RenderTextLabels(_lastMapGuiRect);
+                if (isRepaint)
+                {
+                    _highlightCanvas?.Apply();
+                    _canvas.Apply();
+                    _highlightCanvas?.Render(_lastMapGuiRect);
+                    _canvas.Render(_lastMapGuiRect);
+                    RenderPlacedStamps(_lastMapGuiRect);
+                    RenderTextLabels(_lastMapGuiRect);
+                }
             }
 
-            if (_showWarning)
+            if (_showWarning && isRepaint)
                 DrawWarningBanner();
 
             // Render UI first so IMGUI buttons and sliders consume their MouseDown/MouseDrag events
@@ -583,7 +601,8 @@ namespace PaintInMap.Drawing
             // Process map canvas mouse input synchronously in OnGUI AFTER all UI widgets have had first priority
             HandleMapMouseEvent(_lastMapGuiRect);
 
-            DrawCursor(_lastMapGuiRect);
+            if (isRepaint)
+                DrawCursor(_lastMapGuiRect);
         }
 
         /// <summary>Save the active drawing canvas, highlight layer, placed stamps, and text labels to disk if modified</summary>
@@ -591,6 +610,8 @@ namespace PaintInMap.Drawing
         {
             if (_hasUnsavedChanges && _canvas != null && _highlightCanvas != null && !string.IsNullOrEmpty(_currentRegionKey))
             {
+                _canvas.Apply();
+                _highlightCanvas.Apply();
                 _saveManager.SaveDrawing(_currentSaveSlot, _currentRegionKey, _canvas, _highlightCanvas, _placedStamps, _textLabels);
                 _hasUnsavedChanges = false;
             }
@@ -860,9 +881,6 @@ namespace PaintInMap.Drawing
                 }
             }
 
-            _canvas.Apply();
-            if (erase)
-                _highlightCanvas?.Apply();
             _hasUnsavedChanges = true;
         }
 
@@ -893,7 +911,6 @@ namespace PaintInMap.Drawing
                 DrawHighlightBrushStep((int)_lastCanvasPos.x, (int)_lastCanvasPos.y, x, y, diameter, isLine: true, erase: false);
             }
 
-            _highlightCanvas.Apply();
             _hasUnsavedChanges = true;
         }
 
@@ -965,16 +982,22 @@ namespace PaintInMap.Drawing
             return -1;
         }
 
-        private Rect GetTextLabelScreenRect(PlacedTextLabel label, Rect mapGuiRect, float zoomScale)
+        private Vector2 GetOrMeasureTextBaseSize(PlacedTextLabel label)
         {
-            EnsureTextStyles();
             Vector2 baseSize = label.CachedBaseSize;
             if (baseSize.x <= 0f || baseSize.y <= 0f)
             {
+                EnsureTextStyles();
                 Vector2 measured = _mapTextStyle!.CalcSize(new GUIContent(label.Text));
                 baseSize = new Vector2(measured.x + 6f, measured.y + 2f);
                 label.CachedBaseSize = baseSize;
             }
+            return baseSize;
+        }
+
+        private Rect GetTextLabelScreenRect(PlacedTextLabel label, Rect mapGuiRect, float zoomScale)
+        {
+            Vector2 baseSize = GetOrMeasureTextBaseSize(label);
 
             float scale = (label.FontSize / BaseTextFontSize) * zoomScale;
             float w = baseSize.x * scale;
@@ -1001,10 +1024,7 @@ namespace PaintInMap.Drawing
                 var lbl = _textLabels[i];
                 if (string.IsNullOrEmpty(lbl.Text)) continue;
 
-                var content = new GUIContent(lbl.Text);
-                Vector2 measured = _mapTextStyle!.CalcSize(content);
-                Vector2 baseSize = new(measured.x + 6f, measured.y + 2f);
-                lbl.CachedBaseSize = baseSize;
+                Vector2 baseSize = GetOrMeasureTextBaseSize(lbl);
 
                 float sx = mapGuiRect.x + lbl.NormX * mapGuiRect.width;
                 float sy = mapGuiRect.y + lbl.NormY * mapGuiRect.height;
@@ -1018,11 +1038,11 @@ namespace PaintInMap.Drawing
                     Rect baseRect = new(sx - baseSize.x * 0.5f, sy - baseSize.y * 0.5f, baseSize.x, baseSize.y);
 
                     const float outlineOffset = 1.6f;
-                    GUI.Label(new Rect(baseRect.x - outlineOffset, baseRect.y, baseRect.width, baseRect.height), content, _mapTextOutlineStyle!);
-                    GUI.Label(new Rect(baseRect.x + outlineOffset, baseRect.y, baseRect.width, baseRect.height), content, _mapTextOutlineStyle!);
-                    GUI.Label(new Rect(baseRect.x, baseRect.y - outlineOffset, baseRect.width, baseRect.height), content, _mapTextOutlineStyle!);
-                    GUI.Label(new Rect(baseRect.x, baseRect.y + outlineOffset, baseRect.width, baseRect.height), content, _mapTextOutlineStyle!);
-                    GUI.Label(baseRect, content, _mapTextStyle!);
+                    GUI.Label(new Rect(baseRect.x - outlineOffset, baseRect.y, baseRect.width, baseRect.height), lbl.Text, _mapTextOutlineStyle!);
+                    GUI.Label(new Rect(baseRect.x + outlineOffset, baseRect.y, baseRect.width, baseRect.height), lbl.Text, _mapTextOutlineStyle!);
+                    GUI.Label(new Rect(baseRect.x, baseRect.y - outlineOffset, baseRect.width, baseRect.height), lbl.Text, _mapTextOutlineStyle!);
+                    GUI.Label(new Rect(baseRect.x, baseRect.y + outlineOffset, baseRect.width, baseRect.height), lbl.Text, _mapTextOutlineStyle!);
+                    GUI.Label(baseRect, lbl.Text, _mapTextStyle!);
                 }
                 finally
                 {
@@ -1322,13 +1342,21 @@ namespace PaintInMap.Drawing
                     : panelMap.m_MapElementsTransform;
                 if (mapTransform == null) return false;
 
-                uiCam = NGUITools.FindCameraForLayer(panelMap.gameObject.layer);
+                if (_cachedCamPanel != panelMap || _cachedUiCam == null || !_cachedUiCam.gameObject.activeInHierarchy)
+                {
+                    _cachedUiCam = NGUITools.FindCameraForLayer(panelMap.gameObject.layer);
+                    _cachedCamPanel = panelMap;
+                }
+
+                uiCam = _cachedUiCam;
                 return uiCam != null;
             }
             catch
             {
                 mapTransform = null;
                 uiCam = null;
+                _cachedUiCam = null;
+                _cachedCamPanel = null;
                 return false;
             }
         }
@@ -1425,6 +1453,7 @@ namespace PaintInMap.Drawing
 
         private void TryActivateDrawingMode()
         {
+            RefreshInventoryStatus(force: true);
             bool canCharcoal = CanUseCharcoalTools;
             bool canMarker = CanUseMarkerTool;
             if (!canCharcoal && !canMarker)
@@ -1501,13 +1530,48 @@ namespace PaintInMap.Drawing
             return Settings.Instance.markerMode == CharcoalMode.Realistic;
         }
 
-        private static bool HasCharcoal()
+        private void RefreshInventoryStatus(bool force = false)
         {
+            float now = Time.realtimeSinceStartup;
+            if (!force && now - _lastInventoryCheckRealtime < InventoryCacheIntervalSeconds)
+                return;
+
+            _lastInventoryCheckRealtime = now;
             try
             {
                 var inventory = GameManager.GetInventoryComponent();
-                if (inventory == null) return false;
+                if (inventory == null)
+                {
+                    _cachedHasCharcoal = false;
+                    _cachedHasSprayPaint = false;
+                    return;
+                }
 
+                _cachedHasCharcoal = QueryHasCharcoal(inventory);
+                _cachedHasSprayPaint = QueryHasSprayPaint(inventory);
+            }
+            catch (Exception ex)
+            {
+                MelonLogger.Warning($"[PaintInMap] Could not refresh inventory status: {ex.Message}");
+            }
+        }
+
+        private bool HasCharcoal()
+        {
+            RefreshInventoryStatus();
+            return _cachedHasCharcoal;
+        }
+
+        private bool HasSprayPaint()
+        {
+            RefreshInventoryStatus();
+            return _cachedHasSprayPaint;
+        }
+
+        private static bool QueryHasCharcoal(Inventory inventory)
+        {
+            try
+            {
                 return inventory.GetNumGearWithName("GEAR_Charcoal") > 0 ||
                        inventory.HasNonRuinedItem("GEAR_Charcoal") ||
                        inventory.GetBestGearItemWithName("GEAR_Charcoal") != null;
@@ -1519,13 +1583,10 @@ namespace PaintInMap.Drawing
             }
         }
 
-        private static bool HasSprayPaint()
+        private static bool QueryHasSprayPaint(Inventory inventory)
         {
             try
             {
-                var inventory = GameManager.GetInventoryComponent();
-                if (inventory == null) return false;
-
                 if (inventory.HasNonRuinedItem("GEAR_SprayPaintCan") ||
                     inventory.HasNonRuinedItem("GEAR_SprayPaintCanGlyphA"))
                 {
@@ -1611,6 +1672,8 @@ namespace PaintInMap.Drawing
             if (_canvas == null || !_wasDrawingStroke) return;
             _wasDrawingStroke = false;
             _wasHighlightStroke = false;
+            _canvas.Apply();
+            _highlightCanvas?.Apply();
             var patch = _canvas.EndUndoCapture();
             var hlPatch = _highlightCanvas?.EndUndoCapture();
             if (patch != null || hlPatch != null || _strokeStampsBefore != null || _strokeLabelsBefore != null)
@@ -1680,13 +1743,13 @@ namespace PaintInMap.Drawing
             GUI.DrawTexture(new Rect(x, y, boxW, boxH), _whitePixelTex!);
 
             GUI.color = new Color(1f, 0.45f, 0.35f, 1f);
-            var style = new GUIStyle(GUI.skin.label)
+            _warningStyle ??= new GUIStyle(GUI.skin.label)
             {
                 alignment = TextAnchor.MiddleCenter,
                 fontSize = 17,
                 fontStyle = FontStyle.Bold
             };
-            GUI.Label(new Rect(x, y, boxW, boxH), _warningMessage, style);
+            GUI.Label(new Rect(x, y, boxW, boxH), _warningMessage, _warningStyle);
             GUI.color = prev;
         }
 
