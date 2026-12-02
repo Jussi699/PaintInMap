@@ -1392,7 +1392,7 @@ namespace PaintInMap.Drawing
         {
             if (key == KeyCode.None) return false;
 
-            if (_imguiHeldKeys.Contains(key) || _imguiPressedKeys.Contains(key))
+            if (_imguiHeldKeys.Contains(key))
                 return true;
 
             try
