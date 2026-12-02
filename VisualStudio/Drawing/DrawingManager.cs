@@ -53,6 +53,7 @@ namespace PaintInMap.Drawing
         private const float HotkeyCooldownSeconds = 0.2f;
         private const float InventoryCacheIntervalSeconds = 0.25f;
         private const float BaseTextFontSize = 48f;
+        private const float TextDragThresholdPixels = 5f;
         private const float MinMapZoomScale = 0.65f;
         private const float MaxMapZoomScale = 5.0f;
 
@@ -190,6 +191,13 @@ namespace PaintInMap.Drawing
         private float _editingNormX;
         private float _editingNormY;
         private float _blockKeyboardUntilRealtime = -10f;
+
+        // Text label dragging state
+        private int _dragLabelIndex = -1;
+        private bool _isDraggingTextLabel;
+        private Vector2 _dragTextStartMouseGui;
+        private float _dragTextOffsetNormX;
+        private float _dragTextOffsetNormY;
 
         // IMGUI event tracking
         private readonly HashSet<KeyCode> _imguiHeldKeys = new();
@@ -363,8 +371,15 @@ namespace PaintInMap.Drawing
         /// <summary>Close the inline text editor without saving changes</summary>
         public void CancelTextEdit(bool blockEscapeBriefly = false)
         {
+            CancelTextDrag();
             if (!_isEditingText) return;
             CloseTextEditor(blockEscapeBriefly);
+        }
+
+        private void CancelTextDrag()
+        {
+            _dragLabelIndex = -1;
+            _isDraggingTextLabel = false;
         }
 
         private void CloseTextEditor(bool blockEscapeBriefly)
@@ -695,6 +710,8 @@ namespace PaintInMap.Drawing
 
                 if (ev.button == 0)
                 {
+                    if (_dragLabelIndex >= 0)
+                        HandleTextDragMouseUp();
                     if (_wasDrawingStroke)
                         FinishActiveStroke();
                     _mouseCapturedByUI = false;
@@ -719,11 +736,23 @@ namespace PaintInMap.Drawing
             {
                 if (ev.rawType == EventType.MouseDown && ev.button == 0)
                 {
+                    CancelTextDrag();
                     _mouseCapturedByUI = true;
                     if (_wasDrawingStroke)
                         FinishActiveStroke();
                 }
                 return;
+            }
+
+            // Continue active text label dragging even if cursor temporarily crosses panel edges
+            if (_dragLabelIndex >= 0)
+            {
+                if (ev.type == EventType.MouseDrag && ev.button == 0)
+                {
+                    HandleTextDragMove(ev.mousePosition, mapGuiRect);
+                    ev.Use();
+                    return;
+                }
             }
 
             // If any IMGUI control (like a slider) owns hotControl or mouse is over mod UI, block map drawing
@@ -768,6 +797,7 @@ namespace PaintInMap.Drawing
             if (ev.type == EventType.MouseDown &&
                 (ev.button == 1 || ev.button == 2 || (ev.button == 0 && !_isEditingText && IsKeyHeld(KeyCode.Space))))
             {
+                CancelTextDrag();
                 if (_wasDrawingStroke)
                     FinishActiveStroke();
 
@@ -828,7 +858,7 @@ namespace PaintInMap.Drawing
                         if (_isEditingText)
                             CommitTextEdit();
                         else
-                            HandleTextClick(mouseGui, normX, normY, mapGuiRect);
+                            HandleTextMouseDown(mouseGui, normX, normY, mapGuiRect);
                         ev.Use();
                     }
                     break;
@@ -934,7 +964,7 @@ namespace PaintInMap.Drawing
             _highlightCanvas.DrawBrushLine(hx0, hy0, hx1, hy1, scaledDiam, color, erase, singlePassStroke: !erase);
         }
 
-        private void HandleTextClick(Vector2 mouseGui, float normX, float normY, Rect mapGuiRect)
+        private void HandleTextMouseDown(Vector2 mouseGui, float normX, float normY, Rect mapGuiRect)
         {
             if (!CanUseCharcoalTools)
             {
@@ -946,21 +976,66 @@ namespace PaintInMap.Drawing
             if (hitIdx >= 0)
             {
                 var existing = _textLabels[hitIdx];
-                _editingLabelIndex = hitIdx;
-                _editingNormX = existing.NormX;
-                _editingNormY = existing.NormY;
-                EditingText = existing.Text;
-                EditingFontSize = Math.Clamp(existing.FontSize, MinTextSize, MaxTextSize);
-                TextSize = EditingFontSize;
+                _dragLabelIndex = hitIdx;
+                _isDraggingTextLabel = false;
+                _dragTextStartMouseGui = mouseGui;
+                _dragTextOffsetNormX = existing.NormX - normX;
+                _dragTextOffsetNormY = existing.NormY - normY;
+                return;
             }
-            else
+
+            OpenTextEditor(-1, normX, normY, string.Empty, TextSize);
+        }
+
+        private void HandleTextDragMove(Vector2 mouseGui, Rect mapGuiRect)
+        {
+            if (_dragLabelIndex < 0 || _dragLabelIndex >= _textLabels.Count ||
+                mapGuiRect.width <= 0f || mapGuiRect.height <= 0f)
             {
-                _editingLabelIndex = -1;
-                _editingNormX = normX;
-                _editingNormY = normY;
-                EditingText = "";
-                EditingFontSize = Math.Clamp(TextSize, MinTextSize, MaxTextSize);
+                CancelTextDrag();
+                return;
             }
+
+            if (!_isDraggingTextLabel)
+            {
+                if (Vector2.Distance(mouseGui, _dragTextStartMouseGui) < TextDragThresholdPixels)
+                    return;
+
+                var labelsBefore = CloneTextLabelList(_textLabels);
+                PushUndoEntry(new UndoEntry(null, null, labelsBefore));
+                _isDraggingTextLabel = true;
+            }
+
+            float normX = Math.Clamp((mouseGui.x - mapGuiRect.x) / mapGuiRect.width, 0f, 1f);
+            float normY = Math.Clamp((mouseGui.y - mapGuiRect.y) / mapGuiRect.height, 0f, 1f);
+
+            var label = _textLabels[_dragLabelIndex];
+            label.NormX = Math.Clamp(normX + _dragTextOffsetNormX, 0f, 1f);
+            label.NormY = Math.Clamp(normY + _dragTextOffsetNormY, 0f, 1f);
+            _hasUnsavedChanges = true;
+        }
+
+        private void HandleTextDragMouseUp()
+        {
+            int idx = _dragLabelIndex;
+            bool wasDragging = _isDraggingTextLabel;
+            CancelTextDrag();
+
+            if (!wasDragging && idx >= 0 && idx < _textLabels.Count && CurrentTool == DrawingTool.Text && !_isEditingText)
+            {
+                var existing = _textLabels[idx];
+                OpenTextEditor(idx, existing.NormX, existing.NormY, existing.Text, existing.FontSize);
+            }
+        }
+
+        private void OpenTextEditor(int labelIndex, float normX, float normY, string initialText, float fontSize)
+        {
+            _editingLabelIndex = labelIndex;
+            _editingNormX = normX;
+            _editingNormY = normY;
+            EditingText = initialText;
+            EditingFontSize = Math.Clamp(fontSize, MinTextSize, MaxTextSize);
+            TextSize = EditingFontSize;
 
             _isEditingText = true;
             EditingCaretPos = EditingText.Length;
@@ -1015,9 +1090,11 @@ namespace PaintInMap.Drawing
             EnsureCursorAssets();
 
             float zoomScale = mapGuiRect.width / CanvasResolution;
-            int hoveredIdx = IsDrawingMode && CurrentTool == DrawingTool.Text && !_isEditingText && !_toolPanel.IsMouseOverAnyUI()
-                ? FindTextLabelAtScreenPos(GetMouseGuiPosition(), mapGuiRect)
-                : -1;
+            int hoveredIdx = _isDraggingTextLabel && _dragLabelIndex >= 0
+                ? _dragLabelIndex
+                : (IsDrawingMode && CurrentTool == DrawingTool.Text && !_isEditingText && !_toolPanel.IsMouseOverAnyUI()
+                    ? FindTextLabelAtScreenPos(GetMouseGuiPosition(), mapGuiRect)
+                    : -1);
 
             for (int i = 0; i < _textLabels.Count; i++)
             {
@@ -1472,6 +1549,7 @@ namespace PaintInMap.Drawing
             _panButton = -1;
             _mouseCapturedByUI = false;
             _showWarning = false;
+            CancelTextDrag();
 
             if (_panelMap != null)
                 SyncSaveAndRegion(_panelMap);
@@ -1833,7 +1911,7 @@ namespace PaintInMap.Drawing
 
                 case DrawingTool.Text:
                 {
-                    if (_isEditingText)
+                    if (_isEditingText || _isDraggingTextLabel)
                         break;
 
                     const float h = 22f;
