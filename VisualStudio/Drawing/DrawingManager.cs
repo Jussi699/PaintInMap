@@ -389,6 +389,19 @@ namespace PaintInMap.Drawing
             _imguiPressedKeys.Clear();
         }
 
+        private void ResetTransientInputState(bool finishStroke = true)
+        {
+            CancelTextDrag();
+            if (finishStroke && _wasDrawingStroke)
+                FinishActiveStroke();
+            _wasDrawingStroke = false;
+            _wasHighlightStroke = false;
+            _isPanningMap = false;
+            _panButton = -1;
+            _mouseCapturedByUI = false;
+            ClearHeldInputStates();
+        }
+
         private void CloseTextEditor(bool blockEscapeBriefly)
         {
             _isEditingText = false;
@@ -504,12 +517,7 @@ namespace PaintInMap.Drawing
             _isMapOpen = false;
             _cachedUiCam = null;
             _cachedCamPanel = null;
-            _wasDrawingStroke = false;
-            _wasHighlightStroke = false;
-            _isPanningMap = false;
-            _panButton = -1;
-            _mouseCapturedByUI = false;
-            ClearHeldInputStates();
+            ResetTransientInputState(finishStroke: false);
             _toolPanel.ClearBadgeRect();
         }
 
@@ -541,13 +549,7 @@ namespace PaintInMap.Drawing
                     if (_wasAppFocused)
                     {
                         _wasAppFocused = false;
-                        ClearHeldInputStates();
-                        CancelTextDrag();
-                        if (_wasDrawingStroke)
-                            FinishActiveStroke();
-                        _isPanningMap = false;
-                        _panButton = -1;
-                        _mouseCapturedByUI = false;
+                        ResetTransientInputState(finishStroke: true);
                     }
                     return;
                 }
@@ -1398,13 +1400,13 @@ namespace PaintInMap.Drawing
             {
                 CancelTextEdit();
                 _toolPanel.ResetClearConfirm();
+                ResetTransientInputState(finishStroke: true);
                 SaveCurrentDrawing();
                 _currentSaveSlot = saveSlot;
                 _currentRegionKey = regionKey;
                 ClearUndoStack();
                 ClearPlacedStamps();
                 _textLabels.Clear();
-                _wasDrawingStroke = false;
                 _hasUnsavedChanges = false;
 
                 _canvas ??= new DrawingCanvas(CanvasResolution, CanvasResolution);
@@ -1635,15 +1637,8 @@ namespace PaintInMap.Drawing
         {
             CancelTextEdit();
             _toolPanel.ResetClearConfirm();
-
-            if (_wasDrawingStroke)
-                FinishActiveStroke();
-
+            ResetTransientInputState(finishStroke: true);
             IsDrawingMode = false;
-            _isPanningMap = false;
-            _panButton = -1;
-            _mouseCapturedByUI = false;
-            ClearHeldInputStates();
             SaveCurrentDrawing();
             MelonLogger.Msg("[PaintInMap] Drawing mode OFF.");
         }

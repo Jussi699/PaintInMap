@@ -195,6 +195,7 @@ namespace PaintInMap.Drawing
         public void Clear()
         {
             Array.Clear(_pixels, 0, _pixels.Length);
+            _capturingStroke = false;
             _hasAnyPixel = false;
             _emptyCheckDirty = false;
             _dirty = true;
