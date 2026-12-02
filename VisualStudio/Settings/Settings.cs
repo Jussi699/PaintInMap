@@ -79,12 +79,41 @@ namespace PaintInMap
 
 #pragma warning restore CS1591
 
+        private float _confirmedBrushSize;
+        private float _confirmedEraserSize;
+        private float _confirmedStampSize;
+        private float _confirmedTextSize;
+        private float _confirmedHighlightSize;
+
         /// <summary>
         /// Called when the user confirms and saves changes in the Mod Settings menu.
         /// </summary>
         protected override void OnConfirm()
         {
             base.OnConfirm();
+
+            bool brushChanged = Math.Abs(defaultBrushSize - _confirmedBrushSize) > 0.001f;
+            bool eraserChanged = Math.Abs(defaultEraserSize - _confirmedEraserSize) > 0.001f;
+            bool highlightChanged = Math.Abs(defaultHighlightSize - _confirmedHighlightSize) > 0.001f;
+            bool stampChanged = Math.Abs(defaultStampSize - _confirmedStampSize) > 0.001f;
+            bool textChanged = Math.Abs(defaultTextSize - _confirmedTextSize) > 0.001f;
+
+            SnapshotConfirmedDefaults();
+            Main.DrawingMgr?.SyncDefaultSizesFromSettings(
+                brushChanged,
+                eraserChanged,
+                highlightChanged,
+                stampChanged,
+                textChanged);
+        }
+
+        private void SnapshotConfirmedDefaults()
+        {
+            _confirmedBrushSize = defaultBrushSize;
+            _confirmedEraserSize = defaultEraserSize;
+            _confirmedStampSize = defaultStampSize;
+            _confirmedTextSize = defaultTextSize;
+            _confirmedHighlightSize = defaultHighlightSize;
         }
 
         /// <summary>
@@ -100,6 +129,7 @@ namespace PaintInMap
         {
             Instance.AddToModSettings(BuildInfo.GUIName);
             Instance.RefreshGUI();
+            Instance.SnapshotConfirmedDefaults();
         }
     }
 }

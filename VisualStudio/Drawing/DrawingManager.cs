@@ -246,17 +246,28 @@ namespace PaintInMap.Drawing
         /// <summary>Constructor</summary>
         public DrawingManager()
         {
-            EraserSize = Math.Clamp(Settings.Instance.defaultEraserSize, 1f, 50f);
-            BrushSize = Math.Clamp(Settings.Instance.defaultBrushSize, 1f, 15f);
-            HighlightSize = Math.Clamp(Settings.Instance.defaultHighlightSize, MinHighlightSize, MaxHighlightSize);
-            StampSize = Math.Clamp(Settings.Instance.defaultStampSize, 10f, 64f);
-            TextSize = Math.Clamp(Settings.Instance.defaultTextSize, MinTextSize, MaxTextSize);
+            SyncDefaultSizesFromSettings(brush: true, eraser: true, highlight: true, stamp: true, text: true);
 
             Stamps = DrawStamps.CreateBuiltInStamps();
             _toolPanel = new ToolPanel(this);
             _saveManager = new SaveManager();
             _customStampLoader = new CustomStampLoader();
             SyncCustomFolderStamps();
+        }
+
+        internal void SyncDefaultSizesFromSettings(bool brush, bool eraser, bool highlight, bool stamp, bool text)
+        {
+            var settings = Settings.Instance;
+            if (eraser)
+                EraserSize = Math.Clamp(settings.defaultEraserSize, 1f, 50f);
+            if (brush)
+                BrushSize = Math.Clamp(settings.defaultBrushSize, 1f, 15f);
+            if (highlight)
+                HighlightSize = Math.Clamp(settings.defaultHighlightSize, MinHighlightSize, MaxHighlightSize);
+            if (stamp)
+                StampSize = Math.Clamp(settings.defaultStampSize, 10f, 64f);
+            if (text)
+                TextSize = Math.Clamp(settings.defaultTextSize, MinTextSize, MaxTextSize);
         }
 
         /// <summary>True when game keyboard shortcuts (Esc/M/Pause) should be blocked while typing a label</summary>
@@ -860,7 +871,11 @@ namespace PaintInMap.Drawing
 
             Vector2 mouseGui = ev.mousePosition;
             if (!mapGuiRect.Contains(mouseGui))
+            {
+                if (_wasDrawingStroke && ev.type == EventType.MouseDrag)
+                    FinishActiveStroke();
                 return;
+            }
 
             float normX = Math.Clamp((mouseGui.x - mapGuiRect.x) / mapGuiRect.width, 0f, 1f);
             float normY = Math.Clamp((mouseGui.y - mapGuiRect.y) / mapGuiRect.height, 0f, 1f);
