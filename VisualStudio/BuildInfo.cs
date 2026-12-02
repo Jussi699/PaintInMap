@@ -9,7 +9,7 @@
         /// <summary>Mod author</summary>
         public const string Author = "Jusssi699";
         /// <summary>Current version (SemVer)</summary>
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
         /// <summary>Display name shown in ModSettings GUI</summary>
         public const string GUIName = "Paint in Map";
         /// <summary>Minimum MelonLoader version required</summary>
@@ -22,7 +22,7 @@
         /// <summary>Company</summary>
         public const string? Company = null;
         /// <summary>Download link</summary>
-        public const string? DownloadLink = null;
+        public const string? DownloadLink = "https://github.com/Jussi699/PaintInMap/releases/latest";
         /// <summary>Copyright</summary>
         public const string Copyright = "Copyright © 2026";
         /// <summary>Trademark</summary>
