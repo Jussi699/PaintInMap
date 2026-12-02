@@ -48,9 +48,13 @@ namespace PaintInMap.Drawing
         /// Scan Mods/PaintInMap_Stamps/ and reload added/modified images.
         /// Returns true if the active custom stamp list changed.
         /// </summary>
-        public bool RefreshCustomStamps(IReadOnlyCollection<string> reservedNames, out List<StampDefinition> customStamps)
+        public bool RefreshCustomStamps(
+            IReadOnlyCollection<string> reservedNames,
+            out List<StampDefinition> customStamps,
+            out List<StampDefinition> retiredDefinitions)
         {
             customStamps = new List<StampDefinition>();
+            retiredDefinitions = new List<StampDefinition>();
             EnsureDirectoryExists();
 
             if (!Directory.Exists(StampsDirectory))
@@ -75,6 +79,8 @@ namespace PaintInMap.Drawing
 
             foreach (string stalePath in _cache.Keys.Where(k => !currentSet.Contains(k)).ToList())
             {
+                if (_cache.TryGetValue(stalePath, out var stale))
+                    retiredDefinitions.Add(stale.Def);
                 _cache.Remove(stalePath);
                 changed = true;
             }
@@ -86,18 +92,31 @@ namespace PaintInMap.Drawing
                 try
                 {
                     DateTime mtime = File.GetLastWriteTimeUtc(filePath);
-                    if (_cache.TryGetValue(filePath, out var existing) && existing.LastWriteUtc == mtime)
-                    {
-                        usedNames.Add(existing.Def.Name);
-                        customStamps.Add(existing.Def);
-                        continue;
-                    }
-
                     string baseName = Path.GetFileNameWithoutExtension(filePath).Trim();
                     if (string.IsNullOrEmpty(baseName))
                         baseName = "Custom";
 
                     string uniqueName = MakeUniqueName(baseName, usedNames);
+
+                    if (_cache.TryGetValue(filePath, out var existing))
+                    {
+                        if (existing.LastWriteUtc == mtime)
+                        {
+                            if (!string.Equals(existing.Def.Name, uniqueName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                existing.Def.Name = uniqueName;
+                                changed = true;
+                            }
+                            usedNames.Add(existing.Def.Name);
+                            customStamps.Add(existing.Def);
+                            continue;
+                        }
+
+                        retiredDefinitions.Add(existing.Def);
+                        _cache.Remove(filePath);
+                        changed = true;
+                    }
+
                     StampDefinition? loaded = LoadStampFromFile(filePath, uniqueName);
                     if (loaded == null) continue;
 

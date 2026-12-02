@@ -6,8 +6,10 @@ namespace PaintInMap.Drawing
     /// </summary>
     public class StampDefinition
     {
+        private bool _disposed;
+
         /// <summary>Display name and persistent identifier</summary>
-        public string Name { get; }
+        public string Name { get; internal set; }
 
         /// <summary>Top-down RGBA bitmap (white/grayscale mask with alpha)</summary>
         public Color32[] Bitmap { get; }
@@ -45,6 +47,16 @@ namespace PaintInMap.Drawing
             PreviewTexture = CreateTintedTexture(Bitmap, BitmapWidth, BitmapHeight, previewTint, mipBias: -0.5f);
             CharcoalTexture = CreateTintedTexture(Bitmap, BitmapWidth, BitmapHeight, mapTint, mipBias: -0.7f);
             CharcoalPreviewTexture = CreateTintedTexture(Bitmap, BitmapWidth, BitmapHeight, cursorTint, mipBias: -0.6f);
+        }
+
+        /// <summary>Release GPU textures owned by this stamp definition</summary>
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (PreviewTexture != null) UnityEngine.Object.Destroy(PreviewTexture);
+            if (CharcoalTexture != null) UnityEngine.Object.Destroy(CharcoalTexture);
+            if (CharcoalPreviewTexture != null) UnityEngine.Object.Destroy(CharcoalPreviewTexture);
         }
 
         private static (Color32[] pixels, int w, int h) TrimToSquare(Color32[] src, int srcW, int srcH, int padding)

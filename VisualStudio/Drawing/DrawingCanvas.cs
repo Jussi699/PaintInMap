@@ -586,9 +586,10 @@ namespace PaintInMap.Drawing
                 }
                 else
                 {
-                    var src = _texture.GetPixels32();
-                    int sw = _texture.width;
-                    int sh = _texture.height;
+                    Texture2D oldTex = _texture;
+                    var src = oldTex.GetPixels32();
+                    int sw = oldTex.width;
+                    int sh = oldTex.height;
                     _texture = CreateCanvasTexture(Width, Height, _filterMode);
                     Array.Clear(_pixels, 0, _pixels.Length);
                     for (int y = 0; y < Height; y++)
@@ -602,6 +603,7 @@ namespace PaintInMap.Drawing
                     }
                     _texture.SetPixels32(_pixels);
                     _texture.Apply(false);
+                    UnityEngine.Object.Destroy(oldTex);
                 }
                 _emptyCheckDirty = true;
                 _dirty = false;

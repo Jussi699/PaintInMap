@@ -179,6 +179,7 @@ namespace PaintInMap.Drawing
         private readonly SaveManager _saveManager;
         private readonly CustomStampLoader _customStampLoader;
         private int _customStampCount;
+        private readonly List<StampDefinition> _retiredStampDefs = new();
         private readonly List<UndoEntry> _undoStack = new();
         private readonly List<PlacedStamp> _placedStamps = new();
         private readonly List<PlacedTextLabel> _textLabels = new();
@@ -468,7 +469,7 @@ namespace PaintInMap.Drawing
             if (!_vanillaIconsLoaded)
             {
                 _vanillaIconsLoaded = true;
-                var vanilla = VanillaIconExtractor.ExtractFromMapPanel(panelMap);
+                var vanilla = VanillaIconExtractor.ExtractFromMapPanel(panelMap, GetNonCustomStampNames());
                 if (vanilla.Count > 0)
                     Stamps.InsertRange(_customStampCount, vanilla);
             }
@@ -480,15 +481,29 @@ namespace PaintInMap.Drawing
                 MelonLogger.Msg($"[PaintInMap] Map opened: region='{_currentRegionKey}', save='{_currentSaveSlot}', mode={Settings.Instance.charcoalMode}, charcoal={HasCharcoal()}");
         }
 
-        private void SyncCustomFolderStamps()
+        private List<string> GetNonCustomStampNames()
         {
             var reserved = new List<string>(Math.Max(0, Stamps.Count - _customStampCount));
             for (int i = _customStampCount; i < Stamps.Count; i++)
                 reserved.Add(Stamps[i].Name);
+            return reserved;
+        }
 
-            bool changed = _customStampLoader.RefreshCustomStamps(reserved, out var customStamps);
+        private void SyncCustomFolderStamps()
+        {
+            bool changed = _customStampLoader.RefreshCustomStamps(
+                GetNonCustomStampNames(),
+                out var customStamps,
+                out var retired);
+
+            if (retired.Count > 0)
+                _retiredStampDefs.AddRange(retired);
+
             if (!changed && (_customStampCount > 0 || customStamps.Count == 0))
+            {
+                CleanupRetiredStampDefinitions();
                 return;
+            }
 
             if (_customStampCount > 0)
                 Stamps.RemoveRange(0, _customStampCount);
@@ -502,6 +517,8 @@ namespace PaintInMap.Drawing
                 SelectedStampIndex = -1;
                 CurrentTool = DrawingTool.Brush;
             }
+
+            CleanupRetiredStampDefinitions();
         }
 
         /// <summary>Called when Panel_Map closes</summary>
@@ -1812,6 +1829,7 @@ namespace PaintInMap.Drawing
             {
                 DisposeStampList(_undoStack[0].StampsBefore);
                 _undoStack.RemoveAt(0);
+                CleanupRetiredStampDefinitions();
             }
         }
 
@@ -1820,6 +1838,7 @@ namespace PaintInMap.Drawing
             for (int i = 0; i < _undoStack.Count; i++)
                 DisposeStampList(_undoStack[i].StampsBefore);
             _undoStack.Clear();
+            CleanupRetiredStampDefinitions();
         }
 
         private void ClearPlacedStamps()
@@ -1827,6 +1846,53 @@ namespace PaintInMap.Drawing
             for (int i = 0; i < _placedStamps.Count; i++)
                 _placedStamps[i].Dispose();
             _placedStamps.Clear();
+            CleanupRetiredStampDefinitions();
+        }
+
+        private void CleanupRetiredStampDefinitions()
+        {
+            if (_retiredStampDefs.Count == 0) return;
+
+            for (int i = _retiredStampDefs.Count - 1; i >= 0; i--)
+            {
+                var def = _retiredStampDefs[i];
+                if (!IsStampDefinitionReferenced(def))
+                {
+                    def.Dispose();
+                    _retiredStampDefs.RemoveAt(i);
+                }
+            }
+        }
+
+        private bool IsStampDefinitionReferenced(StampDefinition def)
+        {
+            for (int i = 0; i < _placedStamps.Count; i++)
+            {
+                if (ReferenceEquals(_placedStamps[i].Definition, def))
+                    return true;
+            }
+
+            if (_strokeStampsBefore != null)
+            {
+                for (int i = 0; i < _strokeStampsBefore.Count; i++)
+                {
+                    if (ReferenceEquals(_strokeStampsBefore[i].Definition, def))
+                        return true;
+                }
+            }
+
+            for (int u = 0; u < _undoStack.Count; u++)
+            {
+                var before = _undoStack[u].StampsBefore;
+                if (before == null) continue;
+                for (int i = 0; i < before.Count; i++)
+                {
+                    if (ReferenceEquals(before[i].Definition, def))
+                        return true;
+                }
+            }
+
+            return false;
         }
 
         private static List<PlacedStamp> CloneStampList(List<PlacedStamp> source)

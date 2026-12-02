@@ -18,7 +18,9 @@ namespace PaintInMap.Drawing
         /// Extract vanilla map icons from Panel_Map's icon prefabs.
         /// Returns an empty list if extraction fails or isn't ready.
         /// </summary>
-        public static List<StampDefinition> ExtractFromMapPanel(Panel_Map panelMap)
+        public static List<StampDefinition> ExtractFromMapPanel(
+            Panel_Map panelMap,
+            IReadOnlyCollection<string>? reservedNames = null)
         {
             var results = new List<StampDefinition>();
             if (panelMap == null) return results;
@@ -27,6 +29,9 @@ namespace PaintInMap.Drawing
             {
                 var seenSprites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var assignmentSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var usedDisplayNames = reservedNames != null
+                    ? new HashSet<string>(reservedNames, StringComparer.OrdinalIgnoreCase)
+                    : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
                 if (panelMap.m_SpriteAssignments != null)
                 {
@@ -37,8 +42,8 @@ namespace PaintInMap.Drawing
                     }
                 }
 
-                ExtractFromPrefab(panelMap.m_SmallSpritePrefab, assignmentSet, seenSprites, results);
-                ExtractFromPrefab(panelMap.m_BigSpritePrefab, assignmentSet, seenSprites, results);
+                ExtractFromPrefab(panelMap.m_SmallSpritePrefab, assignmentSet, seenSprites, usedDisplayNames, results);
+                ExtractFromPrefab(panelMap.m_BigSpritePrefab, assignmentSet, seenSprites, usedDisplayNames, results);
 
                 if (results.Count > 0)
                     MelonLogger.Msg($"[PaintInMap] Extracted {results.Count} vanilla map icons from game atlas.");
@@ -55,6 +60,7 @@ namespace PaintInMap.Drawing
             GameObject? prefab,
             HashSet<string> assignmentSet,
             HashSet<string> seenSprites,
+            HashSet<string> usedDisplayNames,
             List<StampDefinition> results)
         {
             if (prefab == null) return;
@@ -90,7 +96,8 @@ namespace PaintInMap.Drawing
                     var rawPixels = readableAtlas.GetPixels(sd.x, unityY, sd.width, sd.height);
                     // Convert bottom-up GetPixels into top-down white/grayscale mask preserving alpha
                     var mask = ConvertSpriteToSquareMask(rawPixels, sd.width, sd.height, out int outSize);
-                    string displayName = CleanSpriteDisplayName(sd.name);
+                    string displayName = MakeUniqueName(CleanSpriteDisplayName(sd.name), usedDisplayNames);
+                    usedDisplayNames.Add(displayName);
                     results.Add(new StampDefinition(displayName, mask, outSize, outSize));
                 }
             }
@@ -98,6 +105,23 @@ namespace PaintInMap.Drawing
             {
                 UnityEngine.Object.Destroy(readableAtlas);
             }
+        }
+
+        private static string MakeUniqueName(string baseName, HashSet<string> usedNames)
+        {
+            if (string.IsNullOrWhiteSpace(baseName))
+                baseName = "Map Icon";
+            if (!usedNames.Contains(baseName))
+                return baseName;
+
+            string withTag = $"{baseName} (Map)";
+            if (!usedNames.Contains(withTag))
+                return withTag;
+
+            int suffix = 2;
+            while (usedNames.Contains($"{baseName} (Map {suffix})"))
+                suffix++;
+            return $"{baseName} (Map {suffix})";
         }
 
         private static bool IsMapIconCandidate(UISpriteData sd, HashSet<string> assignmentSet)
