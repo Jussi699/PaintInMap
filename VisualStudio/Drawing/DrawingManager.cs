@@ -202,6 +202,7 @@ namespace PaintInMap.Drawing
         // IMGUI event tracking
         private readonly HashSet<KeyCode> _imguiHeldKeys = new();
         private readonly HashSet<KeyCode> _imguiPressedKeys = new();
+        private bool _wasAppFocused = true;
         private Vector2 _lastImguiMousePos;
         private bool _hasImguiMousePos;
         private bool _mouseCapturedByUI;
@@ -382,12 +383,19 @@ namespace PaintInMap.Drawing
             _isDraggingTextLabel = false;
         }
 
+        private void ClearHeldInputStates()
+        {
+            _imguiHeldKeys.Clear();
+            _imguiPressedKeys.Clear();
+        }
+
         private void CloseTextEditor(bool blockEscapeBriefly)
         {
             _isEditingText = false;
             _editingLabelIndex = -1;
             EditingText = "";
             EditingCaretPos = 0;
+            ClearHeldInputStates();
 
             try { Input.imeCompositionMode = IMECompositionMode.Auto; } catch { }
 
@@ -501,6 +509,7 @@ namespace PaintInMap.Drawing
             _isPanningMap = false;
             _panButton = -1;
             _mouseCapturedByUI = false;
+            ClearHeldInputStates();
             _toolPanel.ClearBadgeRect();
         }
 
@@ -526,6 +535,23 @@ namespace PaintInMap.Drawing
                     if (_warningTimer <= 0f)
                         _showWarning = false;
                 }
+
+                if (!Application.isFocused)
+                {
+                    if (_wasAppFocused)
+                    {
+                        _wasAppFocused = false;
+                        ClearHeldInputStates();
+                        CancelTextDrag();
+                        if (_wasDrawingStroke)
+                            FinishActiveStroke();
+                        _isPanningMap = false;
+                        _panButton = -1;
+                        _mouseCapturedByUI = false;
+                    }
+                    return;
+                }
+                _wasAppFocused = true;
 
                 if (!_isMapOpen || _panelMap == null)
                     return;
@@ -1039,6 +1065,7 @@ namespace PaintInMap.Drawing
 
             _isEditingText = true;
             EditingCaretPos = EditingText.Length;
+            ClearHeldInputStates();
             try { Input.imeCompositionMode = IMECompositionMode.On; } catch { }
         }
 
@@ -1231,16 +1258,38 @@ namespace PaintInMap.Drawing
             {
                 _lastImguiMousePos = ev.mousePosition;
                 _hasImguiMousePos = true;
+
+                // Keep modifier state synced with live OS flags in case KeyUp was missed
+                if (_imguiHeldKeys.Count > 0)
+                {
+                    if (!ev.shift)
+                    {
+                        _imguiHeldKeys.Remove(KeyCode.LeftShift);
+                        _imguiHeldKeys.Remove(KeyCode.RightShift);
+                    }
+                    if (!ev.control)
+                    {
+                        _imguiHeldKeys.Remove(KeyCode.LeftControl);
+                        _imguiHeldKeys.Remove(KeyCode.RightControl);
+                    }
+                    if (!ev.alt)
+                    {
+                        _imguiHeldKeys.Remove(KeyCode.LeftAlt);
+                        _imguiHeldKeys.Remove(KeyCode.RightAlt);
+                    }
+                }
+            }
+
+            if (ev.rawType == EventType.KeyUp && ev.keyCode != KeyCode.None)
+            {
+                _imguiHeldKeys.Remove(ev.keyCode);
+                return;
             }
 
             if (ev.type == EventType.KeyDown && ev.keyCode != KeyCode.None)
             {
                 if (_imguiHeldKeys.Add(ev.keyCode))
                     _imguiPressedKeys.Add(ev.keyCode);
-            }
-            else if (ev.type == EventType.KeyUp && ev.keyCode != KeyCode.None)
-            {
-                _imguiHeldKeys.Remove(ev.keyCode);
             }
         }
 
@@ -1594,6 +1643,7 @@ namespace PaintInMap.Drawing
             _isPanningMap = false;
             _panButton = -1;
             _mouseCapturedByUI = false;
+            ClearHeldInputStates();
             SaveCurrentDrawing();
             MelonLogger.Msg("[PaintInMap] Drawing mode OFF.");
         }
