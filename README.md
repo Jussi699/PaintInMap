@@ -24,7 +24,7 @@ By default (**Realistic** mode), **Pen / Stamps / Text** require at least one pi
 ## Requirements
 
 - [MelonLoader](https://github.com/LavaGang/MelonLoader/releases/latest) (`v0.6.1` or newer; tested on `v0.7.3`)
-- [ModSettings](https://github.com/zeobviouslyfakeacc/ModSettings/releases/latest) (`ModSettings.dll` in your `Mods` folder)
+- [ModSettings](https://github.com/DigitalzombieTLD/ModSettings/releases/latest) (`ModSettings.dll` in your `Mods` folder)
 
 > **Windows 11 note:** If the MelonLoader console does not appear when launching the game, rename `version.dll` in your game directory to `winhttp.dll`.
 
